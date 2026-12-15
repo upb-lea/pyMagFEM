@@ -354,12 +354,10 @@ def build_thermal_mesh(
         raise ValueError("electromagnetic mesh must have top, right, and bottom boundary nodes")
 
     thicknesses = {
-        side: float(spec.thickness_m) if side in selected_sides else 0.0
-        for side, (spec, _kind) in selected_sides.items()
+        side: float(selected_sides[side][0].thickness_m)
+        if side in selected_sides else 0.0
+        for side in side_specs
     }
-    thicknesses.update({
-        side: 0.0 for side in side_specs if side not in selected_sides
-    })
 
     def resolve_corner(
         spec: CornerTIMSpec | CornerClampSpec | None, side_r: str, side_z: str,
