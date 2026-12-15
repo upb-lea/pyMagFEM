@@ -84,6 +84,11 @@ in the [project README](../../README.md).
   interfaces, with `clamp:<location>` domain and boundary labels. Keep their
   material and exposed boundary conditions explicit; they do not alter the EM
   solution or loss densities.
+- Corner TIM/clamp domains expose separate side boundary labels, such as
+  `tim:bottom_right:bottom` and `tim:bottom_right:right`, so each corner edge
+  can have its own condition. Legacy whole-corner conditions apply to both
+  exposed sides. Thermal-scheme plots use one shared color and legend entry per
+  TIM and clamp category rather than per placement.
 - Connector heat flow is transport, not electromagnetic generation. Preserve
   the original source and report signed applied connector flow separately from
   net FEM input and boundary reactions. Endpoint mappings follow idealized

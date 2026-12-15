@@ -234,7 +234,10 @@ def test_thermal_mesh_preserves_em_prefix_and_builds_conforming_tim_corners():
             "tim:top_right", "tim:bottom_right"}.issubset(thermal.domains)
     assert "axis" in thermal.boundary_edges
     assert {"tim:top", "tim:right", "tim:bottom",
-            "tim:top_right", "tim:bottom_right"}.issubset(thermal.boundary_edges)
+            "tim:top_right:top", "tim:top_right:right",
+            "tim:bottom_right:bottom", "tim:bottom_right:right"}.issubset(
+                thermal.boundary_edges
+            )
     assert "tim:top|window" in thermal.interface_edges
     assert sum(map(len, thermal.domains.values())) == len(thermal.triangles)
 
@@ -252,7 +255,7 @@ def test_thermal_mesh_matches_interfaces_for_stepped_corner_thicknesses(corner_r
     )
     assert "tim:top|tim:top_right" in mesh.interface_edges
     assert "tim:right|tim:top_right" in mesh.interface_edges
-    assert "tim:top_right" in mesh.boundary_edges
+    assert {"tim:top_right:top", "tim:top_right:right"} <= set(mesh.boundary_edges)
 
 
 def test_thermal_mesh_builds_clamp_layers_and_connects_them_through_a_corner():
@@ -267,7 +270,7 @@ def test_thermal_mesh_builds_clamp_layers_and_connects_them_through_a_corner():
 
     assert {"clamp:top", "clamp:right", "clamp:top_right"} <= set(mesh.domains)
     assert {
-        "clamp:top", "clamp:right", "clamp:top_right",
+        "clamp:top", "clamp:right", "clamp:top_right:top", "clamp:top_right:right",
     } <= set(mesh.boundary_edges)
     assert "clamp:top|clamp:top_right" in mesh.interface_edges
     assert "clamp:right|clamp:top_right" in mesh.interface_edges
@@ -403,7 +406,8 @@ def test_plot_thermal_scheme_shows_tim_and_actual_boundary_segments(with_tim):
         winding_window=Region("window", corners=corners),
     ))
     boundaries = {
-        name: FixedTemperature(35.0) if "bottom" in name else Insulated()
+        name: FixedTemperature(35.0)
+        if name == "bottom" or name.endswith(":bottom") else Insulated()
         for name in mesh.boundary_edges if name != "axis"
     }
     overrides = {"tim:bottom": "alternate"} if with_tim else {}
@@ -415,7 +419,8 @@ def test_plot_thermal_scheme_shows_tim_and_actual_boundary_segments(with_tim):
     try:
         assert returned is ax
         fig.canvas.draw()
-        labels = {text.get_text() for text in ax.get_legend().get_texts()}
+        legend_labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        labels = set(legend_labels)
         assert "axis: symmetry" in labels
         for name, condition in boundaries.items():
             description = "35 °C" if isinstance(condition, FixedTemperature) else "insulated"
@@ -424,8 +429,19 @@ def test_plot_thermal_scheme_shows_tim_and_actual_boundary_segments(with_tim):
         assert len([item for item in ax.collections if isinstance(item, PolyCollection)]) == len(
             tim_domains
         )
-        for domain in tim_domains:
-            assert f"{domain}: {overrides.get(domain, mesh.domain_materials[domain])}" in labels
+        if tim_domains:
+            assert legend_labels.count("TIM") == 1
+            tim_colors = [
+                collection.get_facecolors()[0]
+                for domain, collection in zip(
+                    sorted(tim_domains),
+                    [
+                        item for item in ax.collections
+                        if isinstance(item, PolyCollection)
+                    ],
+                )
+            ]
+            assert all(np.array_equal(tim_colors[0], color) for color in tim_colors[1:])
         boundary_collections = [
             item for item in ax.collections if isinstance(item, LineCollection)
         ][-len(mesh.boundary_edges):]
@@ -469,8 +485,98 @@ def test_plot_thermal_scheme_shows_clamp_domains_and_boundaries():
         )
         fig.canvas.draw()
         labels = {text.get_text() for text in ax.get_legend().get_texts()}
-        assert "clamp:top: metal" in labels
+        assert "Clamp" in labels
         assert "clamp:top: insulated" in labels
+    finally:
+        plt.close(fig)
+
+
+def test_bottom_right_corner_boundary_segments_and_legacy_condition():
+    mesh = build_thermal_mesh(
+        rectangular_mesh(),
+        bottom=SideTIMSpec(0.1, "tim"),
+        bottom_right=CornerTIMSpec("tim"),
+        clamps={"right": SideClampSpec(0.1, "metal")},
+    )
+    bottom_corner_edges = mesh.boundary_edges["tim:bottom_right:bottom"]
+    right_corner_edges = mesh.boundary_edges["tim:bottom_right:right"]
+    bottom_coordinates = mesh.points[bottom_corner_edges]
+    right_coordinates = mesh.points[right_corner_edges]
+    assert np.allclose(bottom_coordinates[:, 0, 1], bottom_coordinates[:, 1, 1])
+    assert np.allclose(right_coordinates[:, 0, 0], right_coordinates[:, 1, 0])
+
+    boundaries = {
+        name: Insulated() for name in mesh.boundary_edges if name != "axis"
+    }
+    boundaries.pop("tim:bottom_right:bottom")
+    boundaries.pop("tim:bottom_right:right")
+    boundaries["tim:bottom_right"] = FixedTemperature(35.0)
+    result = solve_thermal(
+        mesh,
+        materials={
+            "tim": ThermalMaterial(1.0),
+            "metal": ThermalMaterial(1.0),
+            "window": ThermalMaterial(1.0),
+        },
+        heat_source=HeatSource(mesh),
+        boundary_conditions=boundaries,
+    )
+    assert "tim:bottom_right:bottom" in result.boundary_heat_flow_w
+    assert "tim:bottom_right:right" in result.boundary_heat_flow_w
+
+
+def test_plot_thermal_scheme_uses_one_color_and_legend_entry_per_layer_type():
+    mesh = build_thermal_mesh(
+        rectangular_mesh(),
+        bottom=SideTIMSpec(0.1, "tim"),
+        bottom_right=CornerTIMSpec("tim"),
+        clamps={
+            "top": SideClampSpec(0.2, "metal"),
+            "right": SideClampSpec(0.15, "metal"),
+            "top_right": CornerClampSpec("metal"),
+        },
+    )
+    corners = mesh.geometry["p_outer"]
+    component = FEMModel(geometry=Geometry(
+        core=Region("core", corners=corners),
+        winding_window=Region("window", corners=corners),
+    ))
+    boundaries = {
+        name: Insulated() for name in mesh.boundary_edges if name != "axis"
+    }
+    fig, ax = plt.subplots()
+    try:
+        fem.plot_thermal_scheme(
+            component, mesh, boundary_conditions=boundaries, ax=ax,
+        )
+        fig.canvas.draw()
+        legend_labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        assert legend_labels.count("TIM") == 1
+        assert legend_labels.count("Clamp") == 1
+
+        layer_domains = sorted(
+            name for name in mesh.domains if name.startswith(("tim:", "clamp:"))
+        )
+        layer_collections = [
+            item for item in ax.collections if isinstance(item, PolyCollection)
+        ]
+        colors_by_type = {
+            kind: [
+                collection.get_facecolors()[0]
+                for domain, collection in zip(layer_domains, layer_collections)
+                if domain.startswith(f"{kind}:")
+            ]
+            for kind in ("tim", "clamp")
+        }
+        for layer_colors in colors_by_type.values():
+            assert len(layer_colors) > 1
+            assert all(
+                np.array_equal(layer_colors[0], color)
+                for color in layer_colors[1:]
+            )
+        assert not np.array_equal(
+            colors_by_type["tim"][0], colors_by_type["clamp"][0],
+        )
     finally:
         plt.close(fig)
 
@@ -610,15 +716,31 @@ def test_serialized_thermal_settings_configure_mesh_materials_and_boundaries():
     settings = ThermalSettings(
         interfaces={
             "bottom": {"thickness_m": 0.1, "material": "tim", "n_layers": 2},
+            "bottom_right": {
+                "thickness_r_m": 0.1,
+                "thickness_z_m": 0.1,
+                "material": "tim",
+            },
         },
         clamps={
             "top": {"thickness_m": 0.1, "material": "metal", "n_layers": 2},
+            "top_right": {
+                "thickness_r_m": 0.1,
+                "thickness_z_m": 0.1,
+                "material": "metal",
+            },
         },
         domain_materials={"window": "potting"},
         boundary_conditions={
             "right": {"type": "insulated"},
             "clamp:top": {"type": "fixed_temperature", "temperature_c": 40.0},
+            "clamp:top_right:top": {"type": "insulated"},
+            "clamp:top_right:right": {"type": "insulated"},
             "tim:bottom": {"type": "fixed_temperature", "temperature_c": 20.0},
+            "tim:bottom_right:bottom": {
+                "type": "fixed_temperature", "temperature_c": 20.0,
+            },
+            "tim:bottom_right:right": {"type": "insulated"},
         },
     )
     mesh = build_thermal_mesh(rectangular_mesh(), settings=settings)
@@ -635,4 +757,6 @@ def test_serialized_thermal_settings_configure_mesh_materials_and_boundaries():
     )
     assert result.boundary_heat_flow_w["tim:bottom"] > 0.0
     assert "clamp:top" in result.boundary_heat_flow_w
+    assert "clamp:top_right:right" in result.boundary_heat_flow_w
+    assert "tim:bottom_right:right" in result.boundary_heat_flow_w
     assert result.domain_temperatures["window"].volume_mean_c > 20.0

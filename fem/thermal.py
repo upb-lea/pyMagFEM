@@ -56,6 +56,32 @@ class Insulated:
 BoundaryCondition: TypeAlias = FixedTemperature | Insulated
 
 
+def _normalize_corner_boundary_conditions(
+    mesh: ThermalMesh,
+    boundary_conditions: Mapping[str, BoundaryCondition],
+) -> dict[str, BoundaryCondition]:
+    """Expand legacy whole-corner conditions onto both exposed corner sides."""
+    normalized = dict(boundary_conditions)
+    for kind in ("tim", "clamp"):
+        for corner, sides in (
+            ("top_right", ("top", "right")),
+            ("bottom_right", ("bottom", "right")),
+        ):
+            whole_corner = f"{kind}:{corner}"
+            side_boundaries = [f"{whole_corner}:{side}" for side in sides]
+            if whole_corner not in normalized:
+                continue
+            if any(name in normalized for name in side_boundaries):
+                raise ValueError(
+                    f"specify either {whole_corner!r} or its side-specific "
+                    "boundaries, not both"
+                )
+            if all(name in mesh.boundary_edges for name in side_boundaries):
+                condition = normalized.pop(whole_corner)
+                normalized.update({name: condition for name in side_boundaries})
+    return normalized
+
+
 @dataclass(frozen=True)
 class DomainTemperature:
     """Temperature statistics for one material domain."""
@@ -245,6 +271,9 @@ def _boundary_constraints(
     boundary_conditions: Mapping[str, BoundaryCondition],
     precedence: Sequence[str] | None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, set[int]]]:
+    boundary_conditions = _normalize_corner_boundary_conditions(
+        mesh, boundary_conditions,
+    )
     valid_boundaries = set(mesh.boundary_edges) - {"axis"}
     unknown = set(boundary_conditions) - valid_boundaries
     if unknown:

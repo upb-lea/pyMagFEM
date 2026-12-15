@@ -309,11 +309,18 @@ def plot_thermal_scheme(
     except ImportError as exc:
         raise RuntimeError("plot_thermal_scheme requires matplotlib") from exc
 
-    from .thermal import FixedTemperature, Insulated
+    from .thermal import (
+        FixedTemperature,
+        Insulated,
+        _normalize_corner_boundary_conditions,
+    )
     from .thermal_mesh import ThermalMesh
 
     if not isinstance(mesh, ThermalMesh):
         raise TypeError("mesh must be a ThermalMesh; call build_thermal_mesh first")
+    boundary_conditions = _normalize_corner_boundary_conditions(
+        mesh, boundary_conditions,
+    )
     valid_boundaries = set(mesh.boundary_edges) - {"axis"}
     unknown = set(boundary_conditions) - valid_boundaries
     if unknown:
@@ -355,8 +362,19 @@ def plot_thermal_scheme(
 
     legend_handles = []
     colors = plt.get_cmap("tab20")
-    for index, domain in enumerate(overlay_domains):
-        color = colors(index % 20)
+    layer_colors = {
+        "bobbin": colors(0),
+        "tim": colors(2),
+        "clamp": colors(4),
+    }
+    category_labels = {"tim": "TIM", "clamp": "Clamp"}
+    legend_categories = set()
+    for domain in overlay_domains:
+        category = (
+            domain.split(":", 1)[0] if domain.startswith(("tim:", "clamp:"))
+            else "bobbin"
+        )
+        color = layer_colors[category]
         ax.add_collection(PolyCollection(
             scale * mesh.points[mesh.triangles[mesh.domains[domain]]],
             facecolors=[color],
@@ -364,11 +382,15 @@ def plot_thermal_scheme(
             alpha=0.5,
             zorder=1,
         ))
-        legend_handles.append(Patch(
-            facecolor=color,
-            alpha=0.5,
-            label=f"{domain}: {selected_materials.get(domain, 'unassigned')}",
-        ))
+        if category not in legend_categories:
+            if category == "bobbin":
+                label = f"{domain}: {selected_materials.get(domain, 'unassigned')}"
+            else:
+                label = category_labels[category]
+            legend_handles.append(Patch(
+                facecolor=color, alpha=0.5, label=label,
+            ))
+            legend_categories.add(category)
 
     for name, edges in mesh.interface_edges.items():
         if any(

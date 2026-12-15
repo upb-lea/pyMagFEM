@@ -36,8 +36,8 @@ class SideTIMSpec:
 class CornerTIMSpec:
     """Thermal interface layer at the top-right or bottom-right corner.
 
-    A ``None`` thickness inherits from the corresponding side layer. A corner
-    is omitted if either resolved thickness is zero.
+    A ``None`` thickness inherits from the neighboring side TIM or clamp in
+    that direction. A corner is omitted if either resolved thickness is zero.
     """
 
     material: str
@@ -74,7 +74,11 @@ class SideClampSpec:
 
 @dataclass(frozen=True)
 class CornerClampSpec:
-    """Thermal-only clamp layer at the top-right or bottom-right corner."""
+    """Thermal-only clamp layer at the top-right or bottom-right corner.
+
+    A ``None`` thickness inherits from the neighboring side TIM or clamp in
+    that direction. A corner is omitted if either resolved thickness is zero.
+    """
 
     material: str
     thickness_r_m: float | None = None
@@ -531,7 +535,21 @@ def build_thermal_mesh(
         if np.all(np.isclose(coordinates[:, 0], 0.0, atol=tolerance)):
             label = "axis"
         elif str(owner).startswith(("tim:", "clamp:")):
-            label = str(owner)
+            owner_name = str(owner)
+            corner = owner_name.rsplit(":", 1)[-1]
+            if corner in {"top_right", "bottom_right"}:
+                if np.ptp(coordinates[:, 1]) <= tolerance:
+                    side = "top" if corner == "top_right" else "bottom"
+                elif np.ptp(coordinates[:, 0]) <= tolerance:
+                    side = "right"
+                else:
+                    raise ValueError(
+                        f"could not classify external corner thermal boundary edge "
+                        f"for {owner!r}"
+                    )
+                label = f"{owner_name}:{side}"
+            else:
+                label = owner_name
         elif np.all(np.isclose(coordinates[:, 1], z_max, atol=tolerance)):
             label = "top"
         elif np.all(np.isclose(coordinates[:, 0], r_max, atol=tolerance)):
