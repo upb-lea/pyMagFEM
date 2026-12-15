@@ -95,52 +95,57 @@ class ThermalProperties:
 
 @dataclass
 class ThermalSettings:
-    """Serializable thermal interface, material assignment, and boundary setup."""
+    """Serializable thermal layers, material assignment, and boundary setup."""
 
     interfaces: dict[str, dict[str, Any]] = field(default_factory=dict)
     domain_materials: dict[str, str] = field(default_factory=dict)
     boundary_conditions: dict[str, dict[str, Any]] = field(default_factory=dict)
     boundary_precedence: list[str] = field(default_factory=list)
+    clamps: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        allowed_interfaces = {"top", "right", "bottom", "top_right", "bottom_right"}
-        unknown_interfaces = set(self.interfaces) - allowed_interfaces
-        if unknown_interfaces:
-            raise ValueError(f"unknown thermal interfaces: {sorted(unknown_interfaces)}")
-        for name, spec in self.interfaces.items():
-            if (
-                not isinstance(spec, dict)
-                or not isinstance(spec.get("material"), str)
-                or not spec["material"]
-            ):
-                raise ValueError(f"thermal interface {name!r} requires a material name")
-            required = (
-                {"thickness_m"} if name in {"top", "right", "bottom"}
-                else set()
-            )
-            if not required.issubset(spec):
-                raise ValueError(
-                    f"thermal interface {name!r} requires {sorted(required)}"
-                )
-            thickness_keys = (
-                required if required else {"thickness_r_m", "thickness_z_m"}
-            )
-            for key in thickness_keys.intersection(spec):
-                value = spec[key]
-                if key == "thickness_m" and value is None:
-                    raise ValueError(f"thermal interface {name!r} requires a thickness_m")
-                if value is not None and (
-                    isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not isfinite(value) or value < 0.0
+        allowed_layers = {"top", "right", "bottom", "top_right", "bottom_right"}
+        for label, layers in (("thermal interface", self.interfaces), ("clamp", self.clamps)):
+            unknown_layers = set(layers) - allowed_layers
+            if unknown_layers:
+                raise ValueError(f"unknown {label}s: {sorted(unknown_layers)}")
+            for name, spec in layers.items():
+                if (
+                    not isinstance(spec, dict)
+                    or not isinstance(spec.get("material"), str)
+                    or not spec["material"]
                 ):
-                    raise ValueError(f"thermal interface {name!r} {key} must be non-negative")
-            layer_keys = (
-                {"n_layers"} if name in {"top", "right", "bottom"}
-                else {"n_layers_r", "n_layers_z"}
-            )
-            for key in layer_keys.intersection(spec):
-                if isinstance(spec[key], bool) or not isinstance(spec[key], int) or spec[key] < 1:
-                    raise ValueError(f"thermal interface {name!r} {key} must be a positive integer")
+                    raise ValueError(f"{label} {name!r} requires a material name")
+                required = {"thickness_m"} if name in {"top", "right", "bottom"} else set()
+                if not required.issubset(spec):
+                    raise ValueError(f"{label} {name!r} requires {sorted(required)}")
+                thickness_keys = (
+                    required if required else {"thickness_r_m", "thickness_z_m"}
+                )
+                for key in thickness_keys.intersection(spec):
+                    value = spec[key]
+                    if key == "thickness_m" and value is None:
+                        raise ValueError(f"{label} {name!r} requires a thickness_m")
+                    if value is not None and (
+                        isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not isfinite(value) or value < 0.0
+                    ):
+                        raise ValueError(f"{label} {name!r} {key} must be non-negative")
+                layer_keys = (
+                    {"n_layers"} if name in {"top", "right", "bottom"}
+                    else {"n_layers_r", "n_layers_z"}
+                )
+                for key in layer_keys.intersection(spec):
+                    if (
+                        isinstance(spec[key], bool)
+                        or not isinstance(spec[key], int)
+                        or spec[key] < 1
+                    ):
+                        raise ValueError(
+                            f"{label} {name!r} {key} must be a positive integer"
+                        )
+        if set(self.interfaces).intersection(self.clamps):
+            raise ValueError("a location cannot have both a thermal interface and clamp")
         if any(not isinstance(domain, str) or not domain
                or not isinstance(material, str) or not material
                for domain, material in self.domain_materials.items()):
@@ -148,6 +153,8 @@ class ThermalSettings:
         allowed_boundaries = {
             "top", "right", "bottom", "tim:top", "tim:right", "tim:bottom",
             "tim:top_right", "tim:bottom_right",
+            "clamp:top", "clamp:right", "clamp:bottom",
+            "clamp:top_right", "clamp:bottom_right",
         }
         unknown_boundaries = set(self.boundary_conditions) - allowed_boundaries
         if unknown_boundaries:

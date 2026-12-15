@@ -16,7 +16,9 @@ in the [project README](../../README.md).
 - [`model/chambers.py`](../../model/chambers.py) lays out winding sections and
   shunts. `RadialStack`, `AxialStack`, and `WindowStack` produce layouts whose
   `build_model()` compiles physical placements. [`model/constructor.py`](../../model/constructor.py)
-  supplies conductor, insulation, core, gap, and shunt specifications.
+  supplies conductor, insulation, core, gap, and shunt specifications. Stack
+  layouts size the center leg from `core_area`; an optional `outer_leg_area`
+  independently sizes the annular outer leg, while yokes remain center-area-based.
 - [`model/schema.py`](../../model/schema.py) owns the model representation,
   loading, normalization, validation, and conversion to solver geometry.
   [`model/volumes.py`](../../model/volumes.py) calculates physical core and
@@ -44,7 +46,7 @@ in the [project README](../../README.md).
   [`fem/plot.py`](../../fem/plot.py) and [`fem/report.py`](../../fem/report.py)
   present these results.
 - [`fem/thermal_mesh.py`](../../fem/thermal_mesh.py) builds thermal-only
-  interface layers; [`fem/thermal_sources.py`](../../fem/thermal_sources.py)
+  interface and clamp layers; [`fem/thermal_sources.py`](../../fem/thermal_sources.py)
   composes volumetric heat sources; [`fem/thermal.py`](../../fem/thermal.py)
   solves steady axisymmetric conduction and reports temperatures and heat balance.
   [`fem/thermal_connectors.py`](../../fem/thermal_connectors.py) couples signed,
@@ -78,6 +80,10 @@ in the [project README](../../README.md).
   conductivity and exposed non-axis boundary condition is explicit. Thermal
   conduction currently assumes full axisymmetry and omits convection,
   radiation, transient storage, and temperature-dependent properties.
+- Clamp layers are thermal-only conforming regions, separate from TIM
+  interfaces, with `clamp:<location>` domain and boundary labels. Keep their
+  material and exposed boundary conditions explicit; they do not alter the EM
+  solution or loss densities.
 - Connector heat flow is transport, not electromagnetic generation. Preserve
   the original source and report signed applied connector flow separately from
   net FEM input and boundary reactions. Endpoint mappings follow idealized
@@ -87,8 +93,8 @@ in the [project README](../../README.md).
   region and a distinct thermal domain. Its conforming boundary is inserted
   before the EM solve; conductor and shunt overlaps are invalid. Assign its
   thermal conductivity explicitly.
-- Models without thermal fields remain loadable. Keep thermal interface and
-  boundary settings serializable through the model schema round trip; do not
+- Models without thermal fields remain loadable. Keep thermal interface,
+  clamp, and boundary settings serializable through the model schema round trip; do not
   add design-specific material values or boundary temperatures to generic
   defaults.
 - Per-conductor source voltages include resistive and induced contributions;

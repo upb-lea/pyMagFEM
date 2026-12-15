@@ -331,11 +331,15 @@ def plot_thermal_scheme(
         if unknown_domains:
             raise ValueError(f"material mapping contains unknown domains: {sorted(unknown_domains)}")
         selected_materials.update(domain_materials)
-    tim_domains = sorted(name for name in mesh.domains if name.startswith("tim:"))
-    overlay_domains = (["bobbin"] if "bobbin" in mesh.domains else []) + tim_domains
-    missing_tim_materials = set(tim_domains) - set(selected_materials)
-    if missing_tim_materials:
-        raise ValueError(f"thermal materials are required for domains: {sorted(missing_tim_materials)}")
+    thermal_layers = sorted(
+        name for name in mesh.domains if name.startswith(("tim:", "clamp:"))
+    )
+    overlay_domains = (["bobbin"] if "bobbin" in mesh.domains else []) + thermal_layers
+    missing_layer_materials = set(thermal_layers) - set(selected_materials)
+    if missing_layer_materials:
+        raise ValueError(
+            f"thermal materials are required for domains: {sorted(missing_layer_materials)}"
+        )
 
     if ax is None:
         _, ax = plt.subplots()
@@ -367,7 +371,10 @@ def plot_thermal_scheme(
         ))
 
     for name, edges in mesh.interface_edges.items():
-        if any(domain == "bobbin" or domain.startswith("tim:") for domain in name.split("|")):
+        if any(
+            domain == "bobbin" or domain.startswith(("tim:", "clamp:"))
+            for domain in name.split("|")
+        ):
             ax.add_collection(LineCollection(
                 scale * mesh.points[edges], colors="#555555", linewidths=0.7, zorder=3,
             ))

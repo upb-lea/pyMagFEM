@@ -91,7 +91,9 @@ from .thermal_connectors import (
     winding_end_connectors,
 )
 from .thermal_mesh import (
+    CornerClampSpec,
     CornerTIMSpec,
+    SideClampSpec,
     SideTIMSpec,
     ThermalMesh,
     build_thermal_mesh,
@@ -106,6 +108,7 @@ __all__ = [
                           "MU0",
                           "AxisymmetricMesh",
                           "BoundaryCondition",
+                          "CornerClampSpec",
                           "CornerTIMSpec",
                           "ConnectorHeatFlow",
                           "ConnectorThermalResult",
@@ -121,6 +124,7 @@ __all__ = [
                           "LossDensities",
                           "NonlinearCoreMaterial",
                           "PhysicalField",
+                          "SideClampSpec",
                           "SideTIMSpec",
                           "SimulationResultReport",
                           "ThermalMaterial",

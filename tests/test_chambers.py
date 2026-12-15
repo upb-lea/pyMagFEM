@@ -122,6 +122,37 @@ def test_core_for_window_preserves_equal_area_core_sections():
     assert 2.0 * pi * center_radius * yoke_height == pytest.approx(100e-6)
 
 
+def test_core_for_window_can_override_outer_leg_area_independently():
+    from math import pi
+
+    center_leg_area = 229e-6
+    outer_leg_area = 366e-6
+    core = core_for_window(
+        core_area=center_leg_area,
+        outer_leg_area=outer_leg_area,
+        window_outer_radius=0.02,
+        window_half_height=0.01,
+    )
+    center_radius = core.window_inner_radius
+    assert pi * center_radius**2 == pytest.approx(center_leg_area)
+    assert pi * (core.outer_radius**2 - core.window_outer_radius**2) == pytest.approx(
+        outer_leg_area,
+    )
+    yoke_height = core.outer_half_height - core.window_half_height
+    assert 2.0 * pi * center_radius * yoke_height == pytest.approx(center_leg_area)
+
+
+@pytest.mark.parametrize("outer_leg_area", [0.0, -1e-6, float("nan")])
+def test_core_for_window_rejects_invalid_outer_leg_area(outer_leg_area):
+    with pytest.raises(ValueError, match="outer_leg_area"):
+        core_for_window(
+            core_area=100e-6,
+            outer_leg_area=outer_leg_area,
+            window_outer_radius=0.02,
+            window_half_height=0.01,
+        )
+
+
 def test_initial_chamber_applies_core_to_winding_insulation_without_changing_window():
     core = small_core()
     insulation = InsulationSpec(

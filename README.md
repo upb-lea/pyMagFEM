@@ -104,6 +104,11 @@ network or an unequal-current/circulating-current solution. For example, two
 series turns and four paths require eight bundles, each carrying one quarter
 of the terminal current.
 
+`core_area` sets the center-leg cross-section. Stack `layout()` methods also
+accept an optional `outer_leg_area` in m² for the annular outer leg; when
+omitted, it defaults to `core_area`. The yokes remain sized from the center-leg
+area.
+
 `InsulationSpec` accepts either scalar `w2w` or a symmetric `w2w_matrix` in
 metres, ordered by winding definition. Matrix diagonal values specify
 same-winding spacing; `WindingDefinition.turn_insulation` can override it.
@@ -196,6 +201,28 @@ outside the top, right, and bottom core boundaries. `CornerTIMSpec` adds the
 top-right or bottom-right domain; an omitted corner thickness inherits the
 corresponding side thickness. Each active layer has a material name and at
 least one element through its thickness.
+
+Thermal-only metal clamps use the same side/corner geometry and layer controls,
+but are configured separately with `SideClampSpec` and `CornerClampSpec` (or
+the serializable `ThermalSettings.clamps` mapping). Their domains and exposed
+boundaries are named `clamp:<location>`, distinct from TIM domains. Assign the
+clamp material's thermal conductivity and an explicit boundary condition to
+each exposed clamp surface. A clamp corner layer is needed when side layers
+must form a continuous thermal path around a corner. Interfaces are perfectly
+bonded; contact resistance is not modeled.
+
+```python
+thermal_mesh = fem.build_thermal_mesh(
+    mesh,
+    clamps={
+        "top": fem.SideClampSpec(thickness_m=top_clamp_thickness_m, material="metal"),
+        "right": fem.SideClampSpec(
+            thickness_m=right_clamp_thickness_m, material="metal",
+        ),
+        "top_right": fem.CornerClampSpec(material="metal"),
+    },
+)
+```
 
 For a full-height inner-clearance bobbin, set
 `component.geometry.bobbin = layout.inner_bobbin()` before creating the

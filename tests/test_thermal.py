@@ -1,5 +1,5 @@
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 
 import numpy as np
 import pytest
@@ -9,11 +9,13 @@ from matplotlib.collections import LineCollection, PolyCollection
 import fem
 from fem import (
     AxisymmetricMesh,
+    CornerClampSpec,
     CornerTIMSpec,
     FixedTemperature,
     HeatSource,
     Insulated,
     LossDensities,
+    SideClampSpec,
     SideTIMSpec,
     ThermalMaterial,
     build_thermal_mesh,
@@ -253,6 +255,25 @@ def test_thermal_mesh_matches_interfaces_for_stepped_corner_thicknesses(corner_r
     assert "tim:top_right" in mesh.boundary_edges
 
 
+def test_thermal_mesh_builds_clamp_layers_and_connects_them_through_a_corner():
+    mesh = build_thermal_mesh(
+        rectangular_mesh(),
+        clamps={
+            "top": SideClampSpec(0.2, "metal", n_layers=2),
+            "right": SideClampSpec(0.15, "metal", n_layers=2),
+            "top_right": CornerClampSpec("metal"),
+        },
+    )
+
+    assert {"clamp:top", "clamp:right", "clamp:top_right"} <= set(mesh.domains)
+    assert {
+        "clamp:top", "clamp:right", "clamp:top_right",
+    } <= set(mesh.boundary_edges)
+    assert "clamp:top|clamp:top_right" in mesh.interface_edges
+    assert "clamp:right|clamp:top_right" in mesh.interface_edges
+    assert mesh.domain_materials["clamp:top"] == "metal"
+
+
 def test_active_corner_must_share_an_edge_with_a_side_layer():
     with pytest.raises(ValueError, match="positive-length edge"):
         build_thermal_mesh(
@@ -426,6 +447,34 @@ def test_plot_thermal_scheme_shows_tim_and_actual_boundary_segments(with_tim):
         )
 
 
+def test_plot_thermal_scheme_shows_clamp_domains_and_boundaries():
+    mesh = build_thermal_mesh(
+        rectangular_mesh(),
+        clamps={"top": SideClampSpec(0.2, "metal")},
+    )
+    corners = mesh.geometry["p_outer"]
+    component = FEMModel(geometry=Geometry(
+        core=Region("core", corners=corners),
+        winding_window=Region("window", corners=corners),
+    ))
+    boundaries = {
+        "clamp:top": Insulated(),
+        "right": Insulated(),
+        "bottom": FixedTemperature(35.0),
+    }
+    fig, ax = plt.subplots()
+    try:
+        fem.plot_thermal_scheme(
+            component, mesh, boundary_conditions=boundaries, ax=ax,
+        )
+        fig.canvas.draw()
+        labels = {text.get_text() for text in ax.get_legend().get_texts()}
+        assert "clamp:top: metal" in labels
+        assert "clamp:top: insulated" in labels
+    finally:
+        plt.close(fig)
+
+
 def test_conflicting_corner_temperatures_require_precedence():
     mesh = build_thermal_mesh(rectangular_mesh())
     source = HeatSource(mesh)
@@ -534,11 +583,16 @@ def test_thermal_settings_and_material_properties_round_trip():
                     "thickness_m": 0.001, "material": "potting", "n_layers": 2,
                 },
             },
+            clamps={
+                "top": {
+                    "thickness_m": 0.002, "material": "metal", "n_layers": 2,
+                },
+            },
             domain_materials={"window": "potting"},
             boundary_conditions={
-                "bottom": {"type": "fixed_temperature", "temperature_c": 25.0},
+                "clamp:top": {"type": "insulated"},
             },
-            boundary_precedence=["bottom"],
+            boundary_precedence=["clamp:top"],
         ),
     )
     restored = normalize(asdict(component))
@@ -557,10 +611,13 @@ def test_serialized_thermal_settings_configure_mesh_materials_and_boundaries():
         interfaces={
             "bottom": {"thickness_m": 0.1, "material": "tim", "n_layers": 2},
         },
+        clamps={
+            "top": {"thickness_m": 0.1, "material": "metal", "n_layers": 2},
+        },
         domain_materials={"window": "potting"},
         boundary_conditions={
-            "top": {"type": "fixed_temperature", "temperature_c": 40.0},
             "right": {"type": "insulated"},
+            "clamp:top": {"type": "fixed_temperature", "temperature_c": 40.0},
             "tim:bottom": {"type": "fixed_temperature", "temperature_c": 20.0},
         },
     )
@@ -568,9 +625,14 @@ def test_serialized_thermal_settings_configure_mesh_materials_and_boundaries():
     source = HeatSource(mesh).add_uniform("window", total_w=1.0)
     result = solve_thermal(
         mesh,
-        materials={"potting": ThermalMaterial(7.0), "tim": ThermalMaterial(1.0)},
+        materials={
+            "potting": ThermalMaterial(7.0),
+            "tim": ThermalMaterial(1.0),
+            "metal": ThermalMaterial(100.0),
+        },
         heat_source=source,
         settings=settings,
     )
     assert result.boundary_heat_flow_w["tim:bottom"] > 0.0
+    assert "clamp:top" in result.boundary_heat_flow_w
     assert result.domain_temperatures["window"].volume_mean_c > 20.0

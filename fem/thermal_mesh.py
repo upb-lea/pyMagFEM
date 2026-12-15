@@ -1,6 +1,7 @@
-"""Axisymmetric thermal mesh construction and thermal interface layers."""
+"""Axisymmetric thermal mesh construction with interface and clamp layers."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from math import isfinite
@@ -57,6 +58,42 @@ class CornerTIMSpec:
         _validate_layer_count(self.n_layers_z, "n_layers_z")
 
 
+@dataclass(frozen=True)
+class SideClampSpec:
+    """Thermal-only clamp layer on one core side."""
+
+    thickness_m: float
+    material: str
+    n_layers: int = 1
+
+    def __post_init__(self) -> None:
+        _validate_thickness(self.thickness_m, "thickness_m")
+        _validate_material(self.material)
+        _validate_layer_count(self.n_layers, "n_layers")
+
+
+@dataclass(frozen=True)
+class CornerClampSpec:
+    """Thermal-only clamp layer at the top-right or bottom-right corner."""
+
+    material: str
+    thickness_r_m: float | None = None
+    thickness_z_m: float | None = None
+    n_layers_r: int = 1
+    n_layers_z: int = 1
+
+    def __post_init__(self) -> None:
+        _validate_material(self.material)
+        for value, name in (
+            (self.thickness_r_m, "thickness_r_m"),
+            (self.thickness_z_m, "thickness_z_m"),
+        ):
+            if value is not None:
+                _validate_thickness(value, name)
+        _validate_layer_count(self.n_layers_r, "n_layers_r")
+        _validate_layer_count(self.n_layers_z, "n_layers_z")
+
+
 @dataclass
 class ThermalMesh:
     """Triangular r-z mesh and domain/boundary labels for heat conduction."""
@@ -94,7 +131,7 @@ class ThermalMesh:
 
 def _validate_material(material: str) -> None:
     if not isinstance(material, str) or not material.strip():
-        raise ValueError("thermal interface material must be a non-empty name")
+        raise ValueError("thermal-layer material must be a non-empty name")
 
 
 def _validate_thickness(value: float, name: str) -> None:
@@ -207,8 +244,9 @@ def build_thermal_mesh(
     bottom: SideTIMSpec | None = None,
     top_right: CornerTIMSpec | None = None,
     bottom_right: CornerTIMSpec | None = None,
+    clamps: Mapping[str, SideClampSpec | CornerClampSpec] | None = None,
 ) -> ThermalMesh:
-    """Extend an EM mesh with conforming, thermal-only TIM domains.
+    """Extend an EM mesh with conforming thermal-only interface and clamp domains.
 
     Existing electromagnetic nodes and triangles retain their exact order at
     the start of the resulting mesh. The thermal layers are structured and
@@ -239,14 +277,58 @@ def build_thermal_mesh(
         bottom = configured.get("bottom", bottom)
         top_right = configured.get("top_right", top_right)
         bottom_right = configured.get("bottom_right", bottom_right)
+        configured_clamps = {
+            name: (
+                SideClampSpec(**spec)
+                if name in {"top", "right", "bottom"}
+                else CornerClampSpec(**spec)
+            )
+            for name, spec in settings.clamps.items()
+        }
+        duplicates = set(configured_clamps).intersection(clamps or {})
+        if duplicates:
+            raise ValueError(f"thermal clamps specified twice: {sorted(duplicates)}")
+        clamps = {**configured_clamps, **(clamps or {})}
     side_specs = {"top": top, "right": right, "bottom": bottom}
-    for name, spec in side_specs.items():
-        if spec is not None and not isinstance(spec, SideTIMSpec):
-            raise TypeError(f"{name} must be a SideTIMSpec")
     corner_specs = {"top_right": top_right, "bottom_right": bottom_right}
-    for name, spec in corner_specs.items():
-        if spec is not None and not isinstance(spec, CornerTIMSpec):
+    if clamps is None:
+        clamps = {}
+    if not isinstance(clamps, Mapping):
+        raise TypeError("clamps must be a mapping of locations to clamp specifications")
+    unknown_clamps = set(clamps) - {"top", "right", "bottom", "top_right", "bottom_right"}
+    if unknown_clamps:
+        raise ValueError(f"unknown clamp locations: {sorted(unknown_clamps)}")
+
+    selected_sides: dict[str, tuple[SideTIMSpec | SideClampSpec, str]] = {}
+    for name, tim_spec in side_specs.items():
+        clamp_spec = clamps.get(name)
+        if tim_spec is not None and not isinstance(tim_spec, SideTIMSpec):
+            raise TypeError(f"{name} must be a SideTIMSpec")
+        if clamp_spec is not None and not isinstance(clamp_spec, SideClampSpec):
+            raise TypeError(f"clamp {name} must be a SideClampSpec")
+        if tim_spec is not None and clamp_spec is not None:
+            raise ValueError(f"{name} cannot have both a TIM and clamp layer")
+        selected = tim_spec if tim_spec is not None else clamp_spec
+        if selected is not None:
+            selected_sides[name] = (
+                selected, "tim" if tim_spec is not None else "clamp",
+            )
+    selected_corners: dict[
+        str, tuple[CornerTIMSpec | CornerClampSpec, str],
+    ] = {}
+    for name, tim_spec in corner_specs.items():
+        clamp_spec = clamps.get(name)
+        if tim_spec is not None and not isinstance(tim_spec, CornerTIMSpec):
             raise TypeError(f"{name} must be a CornerTIMSpec")
+        if clamp_spec is not None and not isinstance(clamp_spec, CornerClampSpec):
+            raise TypeError(f"clamp {name} must be a CornerClampSpec")
+        if tim_spec is not None and clamp_spec is not None:
+            raise ValueError(f"{name} cannot have both a TIM and clamp layer")
+        selected = tim_spec if tim_spec is not None else clamp_spec
+        if selected is not None:
+            selected_corners[name] = (
+                selected, "tim" if tim_spec is not None else "clamp",
+            )
 
     outer_points = np.asarray(mesh.geometry["p_outer"], dtype=float)
     r_min = float(outer_points[:, 0].min())
@@ -268,12 +350,15 @@ def build_thermal_mesh(
         raise ValueError("electromagnetic mesh must have top, right, and bottom boundary nodes")
 
     thicknesses = {
-        side: (0.0 if spec is None else float(spec.thickness_m))
-        for side, spec in side_specs.items()
+        side: float(spec.thickness_m) if side in selected_sides else 0.0
+        for side, (spec, _kind) in selected_sides.items()
     }
+    thicknesses.update({
+        side: 0.0 for side in side_specs if side not in selected_sides
+    })
 
     def resolve_corner(
-        spec: CornerTIMSpec | None, side_r: str, side_z: str,
+        spec: CornerTIMSpec | CornerClampSpec | None, side_r: str, side_z: str,
     ) -> tuple[float, float, int, int] | None:
         if spec is None:
             return None
@@ -295,44 +380,59 @@ def build_thermal_mesh(
         ) > 0
         if not (shared_with_z_side or shared_with_r_side):
             raise ValueError(
-                "an active TIM corner must share a positive-length edge with an active side layer"
+                "an active corner layer must share a positive-length edge with an active side layer"
             )
         return thickness_r, thickness_z, spec.n_layers_r, spec.n_layers_z
 
     corners = {
-        "top_right": resolve_corner(top_right, "right", "top"),
-        "bottom_right": resolve_corner(bottom_right, "right", "bottom"),
+        "top_right": resolve_corner(
+            selected_corners.get("top_right", (None, ""))[0], "right", "top",
+        ),
+        "bottom_right": resolve_corner(
+            selected_corners.get("bottom_right", (None, ""))[0], "right", "bottom",
+        ),
     }
 
     top_z = np.asarray([z_max])
     bottom_z = np.asarray([z_min])
     right_r = np.asarray([r_max])
-    if top is not None and top.thickness_m > 0:
-        top_parts = [_levels(z_max, top.thickness_m, top.n_layers)]
+    top_spec = selected_sides.get("top", (None, ""))[0]
+    right_spec = selected_sides.get("right", (None, ""))[0]
+    bottom_spec = selected_sides.get("bottom", (None, ""))[0]
+    if top_spec is not None and top_spec.thickness_m > 0:
+        top_parts = [_levels(z_max, top_spec.thickness_m, top_spec.n_layers)]
         corner = corners["top_right"]
         if corner is not None:
             top_parts.append(_levels(z_max, corner[1], corner[3]))
         top_z = _merge_levels(
-            *top_parts, lower=z_max, upper=z_max + top.thickness_m,
+            *top_parts,
+            lower=z_max,
+            upper=z_max + top_spec.thickness_m,
         )
-    if bottom is not None and bottom.thickness_m > 0:
-        bottom_parts = [_levels(z_min - bottom.thickness_m, bottom.thickness_m, bottom.n_layers)]
+    if bottom_spec is not None and bottom_spec.thickness_m > 0:
+        bottom_parts = [
+            _levels(z_min - bottom_spec.thickness_m, bottom_spec.thickness_m, bottom_spec.n_layers)
+        ]
         corner = corners["bottom_right"]
         if corner is not None:
             bottom_parts.append(
                 _levels(z_min - corner[1], corner[1], corner[3]),
             )
         bottom_z = _merge_levels(
-            *bottom_parts, lower=z_min - bottom.thickness_m, upper=z_min,
+            *bottom_parts,
+            lower=z_min - bottom_spec.thickness_m,
+            upper=z_min,
         )
-    if right is not None and right.thickness_m > 0:
-        right_parts = [_levels(r_max, right.thickness_m, right.n_layers)]
+    if right_spec is not None and right_spec.thickness_m > 0:
+        right_parts = [_levels(r_max, right_spec.thickness_m, right_spec.n_layers)]
         for name in ("top_right", "bottom_right"):
             corner = corners[name]
             if corner is not None:
                 right_parts.append(_levels(r_max, corner[0], corner[2]))
         right_r = _merge_levels(
-            *right_parts, lower=r_max, upper=r_max + right.thickness_m,
+            *right_parts,
+            lower=r_max,
+            upper=r_max + right_spec.thickness_m,
         )
 
     def corner_levels(name: str) -> tuple[np.ndarray, np.ndarray] | None:
@@ -394,20 +494,25 @@ def build_thermal_mesh(
                 triangles.extend(([ll, lr, ur], [ll, ur, ul]))
                 element_domains.extend((domain, domain))
 
-    if top is not None and top.thickness_m > 0:
-        add_grid("tim:top", r_top, top_z)
-        domain_materials["tim:top"] = top.material
-    if right is not None and right.thickness_m > 0:
-        add_grid("tim:right", right_r, z_right)
-        domain_materials["tim:right"] = right.material
-    if bottom is not None and bottom.thickness_m > 0:
-        add_grid("tim:bottom", r_bottom, bottom_z)
-        domain_materials["tim:bottom"] = bottom.material
-    for name, spec in corner_specs.items():
+    for name, boundary_values in (
+        ("top", (r_top, top_z)),
+        ("right", (right_r, z_right)),
+        ("bottom", (r_bottom, bottom_z)),
+    ):
+        selected = selected_sides.get(name)
+        if selected is None:
+            continue
+        spec, kind = selected
+        if spec.thickness_m > 0:
+            domain = f"{kind}:{name}"
+            add_grid(domain, *boundary_values)
+            domain_materials[domain] = spec.material
+    for name, (spec, kind) in selected_corners.items():
         levels = corner_levels(name)
-        if spec is not None and levels is not None:
-            add_grid(f"tim:{name}", *levels)
-            domain_materials[f"tim:{name}"] = spec.material
+        if levels is not None:
+            domain = f"{kind}:{name}"
+            add_grid(domain, *levels)
+            domain_materials[domain] = spec.material
 
     point_array = np.asarray(points, dtype=float)
     triangle_array = np.asarray(triangles, dtype=int)
@@ -425,7 +530,7 @@ def build_thermal_mesh(
         coordinates = point_array[edge]
         if np.all(np.isclose(coordinates[:, 0], 0.0, atol=tolerance)):
             label = "axis"
-        elif str(owner).startswith("tim:"):
+        elif str(owner).startswith(("tim:", "clamp:")):
             label = str(owner)
         elif np.all(np.isclose(coordinates[:, 1], z_max, atol=tolerance)):
             label = "top"
