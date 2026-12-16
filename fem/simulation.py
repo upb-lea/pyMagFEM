@@ -321,14 +321,17 @@ class FrequencyDomainResult:
 
     def winding_complex_powers(self) -> dict[str, complex]:
         """Return absorbed complex winding powers in VA for peak phasors."""
+        return winding_complex_powers(self.winding_terminal_voltages(), self._winding_currents())
+
+    def _winding_currents(self) -> dict[str, complex]:
+        """Return each winding's terminal current phasor from its circuit."""
         currents = self._currents()
-        winding_currents = {
+        return {
             winding.name: complex(
                 currents.get(winding.circuit, currents.get(winding.name, 0.0))
             )
             for winding in self.model.windings
         }
-        return winding_complex_powers(self.winding_terminal_voltages(), winding_currents)
 
     def plot_physical_field(
         self,
@@ -364,25 +367,34 @@ class FrequencyDomainResult:
 
         currents = self._currents()
         linkages = self.winding_flux_linkages()
-        inductances = {
-            name: linkage / complex(currents.get(name, 1.0))
-            for name, linkage in linkages.items()
-            if complex(currents.get(name, 1.0)) != 0
-        }
-        solid_losses = {}
-        litz_losses = {}
-        winding_losses = self.winding_losses()
-        definitions = {conductor.name: conductor for conductor in self.model.conductors}
-        for winding in self.model.windings:
-            definition = definitions.get(winding.conductor)
-            target = (litz_losses if definition is not None
-                      and definition.construction == "litz" else solid_losses)
-            if winding.turns:
-                target[winding.name] = winding_losses[winding.name]
-        if not self.model.windings:
+        if self.model.windings:
+            definitions = {conductor.name: conductor for conductor in self.model.conductors}
+            all_losses = self.winding_losses()
+            winding_losses = {
+                winding.name: all_losses[winding.name]
+                for winding in self.model.windings if winding.turns
+            }
+            constructions = {
+                winding.name: getattr(definitions.get(winding.conductor), "construction", "solid")
+                for winding in self.model.windings
+            }
+            winding_currents = self._winding_currents()
+        else:
             winding_name = next(iter(linkages), "winding")
-            target = litz_losses if self.litz_properties else solid_losses
-            target[winding_name] = WindingLosses(tuple(self._conductor_losses().values()))
+            winding_losses = {
+                winding_name: WindingLosses(tuple(self._conductor_losses().values()))
+            }
+            constructions = {winding_name: "litz" if self.litz_properties else "solid"}
+            single = next(iter(currents.values())) if len(currents) == 1 else 0.0
+            winding_currents = {
+                name: complex(currents.get(name, single)) for name in linkages
+            }
+        apparent_inductances = {
+            name: linkage / winding_currents[name]
+            for name, linkage in linkages.items()
+            if winding_currents.get(name, 0.0) != 0
+        }
+        conductor_voltages = self.winding_voltages()
         return build_result_report(
             self.model,
             self.mesh,
@@ -390,12 +402,16 @@ class FrequencyDomainResult:
             currents_a=currents,
             current_densities=self.current_densities,
             flux_density=self.magnetic_flux_density(),
-            inductance_h=inductances,
-            solid_losses=solid_losses,
-            litz_losses=litz_losses,
-            core_losses={"core": self.core_losses()},
-            turn_voltages=self.turn_voltages,
-            terminal_voltages=self.winding_voltages(),
+            winding_losses=winding_losses,
+            winding_constructions=constructions,
+            core_losses={
+                domain: self.core_losses(domain=domain)
+                for domain in self.mesh.core_domains()
+            },
+            conductor_voltages=conductor_voltages,
+            terminal_voltages=winding_terminal_voltages(self.mesh, conductor_voltages),
+            flux_linkages_wb=linkages,
+            apparent_inductance_h=apparent_inductances,
         )
 
     def _current_for_solver(self) -> complex | dict[str, complex]:

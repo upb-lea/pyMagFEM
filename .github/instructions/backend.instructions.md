@@ -112,6 +112,10 @@ in the [project README](../../README.md).
 - Per-conductor source voltages include resistive and induced contributions;
   terminal voltages combine them under the ideal-sharing model. Inductance
   matrix identification is linear, not an incremental nonlinear calculation.
+- `FrequencyDomainResult.report()` serializes one solve only. It reports
+  terminal voltages (never sums across windings), core losses per disjoint
+  core domain, and apparent inductance as flux linkage over the winding's own
+  circuit current. Multi-solve aggregation belongs to the caller.
 
 ## Verification
 

@@ -43,7 +43,7 @@ def _loss_data(losses: Any) -> dict[str, Any]:
         return {}
     per_turn = getattr(losses, "per_turn", ())
     return {
-        "per_turn_w": [
+        "per_conductor_w": [
             {
                 "total": float(loss.total),
                 "transport": float(getattr(loss, "transport", 0.0)),
@@ -66,7 +66,7 @@ def _model_data(model: Any) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class SimulationResultReport:
-    """Standard result report for inductors, transformers, and multi-core models."""
+    """Standard report for one frequency-domain solve of a magnetic component."""
 
     data: dict[str, Any]
 
@@ -100,63 +100,59 @@ class SimulationResultReport:
         for name, result in self.data["conductors"].items():
             print(
                 f"Average |J| {name}: {result['average_abs_current_density_a_per_m2']:,.3e} "
-                f"A/m²"
+                f"A/m?"
             )
             print(
                 f"Maximum |J| {name}: "
-                f"{result['maximum_abs_current_density_a_per_m2']:,.3e} A/m²"
+                f"{result['maximum_abs_current_density_a_per_m2']:,.3e} A/m?"
             )
             print(f"Current constraint error {name}: {result['current_error_a']:.3e} A")
         for name, result in self.data["losses"]["windings"].items():
-            if result.get("solid"):
-                print(f"{name} solid loss per turn: "
-                      f"{[item['total'] for item in result['solid']['per_turn_w']]} W")
-                print(f"{name} solid winding loss: {result['solid']['total_w']:.4f} W")
-            if result.get("litz"):
-                print(f"{name} Litz loss per turn: "
-                      f"{[item['total'] for item in result['litz']['per_turn_w']]} W")
-                print(f"{name} Litz winding loss: {result['litz']['total_w']:.4f} W")
+            construction = result.get("construction") or "winding"
+            print(f"{name} {construction} loss per conductor: "
+                  f"{[item['total'] for item in result['per_conductor_w']]} W")
+            print(f"{name} {construction} winding loss: {result['total_w']:.4f} W")
         for name, result in self.data["losses"]["cores"].items():
             print(f"{name} magnetic loss: {result['magnetic_w']:.4f} W")
             print(f"{name} electrical loss: {result['electrical_w']:.4f} W")
             print(f"{name} total loss: {result['total_w']:.4f} W")
-        for name, voltage in self.data["voltages"]["turns"].items():
+        print(f"Total loss: {self.data['losses']['total_w']:.4f} W")
+        for name, voltage in self.data["voltages"]["conductors"].items():
             print(
-                f"{name} voltage: {voltage['magnitude']:.4f} V "
-                f"({voltage['phase_deg']:.2f}°)"
-            )
-        source_voltage = self.data["voltages"]["turn_source_total"]
-        if source_voltage:
-            print(
-                f"Total ring-source voltage magnitude: "
-                f"{source_voltage['magnitude']:.4f} V"
-            )
-            print(
-                f"Total ring-source voltage phase: "
-                f"{source_voltage['phase_deg']:.2f}°"
+                f"{name} conductor voltage: {voltage['magnitude']:.4f} V "
+                f"({voltage['phase_deg']:.2f}?)"
             )
         for name, voltage in self.data["voltages"]["terminals"].items():
             print(
-                f"{name} terminal voltage: {voltage['real']:.4f} "
-                f"+ j{voltage['imaginary']:.4f} V"
+                f"{name} terminal voltage: {voltage['magnitude']:.4f} V "
+                f"({voltage['phase_deg']:.2f}?)"
             )
-        terminal_voltage = self.data["voltages"]["terminal_total"]
-        if terminal_voltage:
+        for name, linkage in self.data["flux_linkages_wb"].items():
             print(
-                f"Total terminal voltage: {terminal_voltage['real']:.4f} "
-                f"+ j{terminal_voltage['imaginary']:.4f} V"
+                f"{name} flux linkage: {linkage['magnitude'] * 1e6:.4f} ?Wb "
+                f"({linkage['phase_deg']:.2f}?)"
             )
-        if self.data["inductance"]:
-            for name, value in self.data["inductance"].items():
-                print(
-                    f"{name} flux-linkage inductance magnitude: "
-                    f"{value['magnitude'] * 1e6:.4f} µH"
-                )
-                print(
-                    f"{name} flux-linkage inductance phase: "
-                    f"{value['phase_deg']:.2f}°"
-                )
+        for name, value in self.data["apparent_inductance_h"].items():
+            print(
+                f"{name} apparent inductance (flux linkage / own current): "
+                f"{value['magnitude'] * 1e6:.4f} ?H ({value['phase_deg']:.2f}?)"
+            )
         print(f"Maximum |B|: {self.data['fields']['maximum_abs_b_t']:.4f} T")
+
+
+def _expected_conductor_current(
+    current_map: Mapping[str, float | complex],
+    index: int,
+    winding_names: list[Any],
+    circuit_names: list[Any],
+) -> complex:
+    """Resolve a conductor's terminal current by winding, then circuit name."""
+    for names in (winding_names, circuit_names):
+        if index < len(names) and str(names[index]) in current_map:
+            return complex(current_map[str(names[index])])
+    if "current" in current_map:
+        return complex(current_map["current"])
+    return complex(next(iter(current_map.values()), 0.0)) if len(current_map) == 1 else 0.0j
 
 
 def build_result_report(
@@ -167,19 +163,29 @@ def build_result_report(
     currents_a: float | complex | Mapping[str, float | complex],
     current_densities: Mapping[str, np.ndarray],
     flux_density: np.ndarray,
-    inductance_h: complex | Mapping[str, complex] | None = None,
-    solid_losses: Any = None,
-    litz_losses: Any = None,
+    winding_losses: Mapping[str, Any] | None = None,
+    winding_constructions: Mapping[str, str] | None = None,
     core_losses: tuple[float, float, float]
     | Mapping[str, tuple[float, float, float]] = (0.0, 0.0, 0.0),
-    turn_voltages: Mapping[str, complex] | None = None,
+    conductor_voltages: Mapping[str, complex] | None = None,
     terminal_voltages: Mapping[str, complex] | None = None,
+    flux_linkages_wb: Mapping[str, complex] | None = None,
+    apparent_inductance_h: Mapping[str, complex] | None = None,
 ) -> SimulationResultReport:
-    """Build a standard report from solver and post-processing results.
+    """Build a standard report from one solve's post-processing results.
 
-    Conductor, winding, and core entries are keyed by their model names where
-    available. The optional loss mappings can therefore represent arbitrary
-    numbers of windings and core parts without changing the report schema.
+    ``winding_losses`` maps winding names to objects with ``per_turn`` (one
+    entry per physical conductor), ``total``, ``transport``, and ``proximity``.
+    ``winding_constructions`` labels them, for example ``"solid"`` or
+    ``"litz"``. ``core_losses`` maps disjoint core domains to magnetic,
+    electrical, and total watts; a tuple is reported as ``"core"``. The report
+    total adds windings and these domains, so domains must not overlap.
+    ``conductor_voltages`` are per-physical-conductor phasors and
+    ``terminal_voltages`` are per-winding terminal phasors. Voltages of
+    different windings are never summed. ``apparent_inductance_h`` is each
+    winding's flux linkage divided by its own current under the applied
+    excitation; it equals the self-inductance only when the other windings
+    carry no current.
     """
     current_map = (
         {"current": _report_current(currents_a)}
@@ -188,28 +194,19 @@ def build_result_report(
     )
     conductor_names = list((mesh.conductor_regions or {}).keys())
     geometry = mesh.geometry
-    winding_names = geometry.get("conductor_windings", [])
+    winding_names = list(geometry.get("conductor_windings", []))
+    circuit_names = list(geometry.get("conductor_circuits", []))
     current_signs = geometry.get("conductor_signs", [])
     current_fractions = geometry.get("conductor_current_fractions", [])
-    expected_currents = list(current_map.values())
     conductors: dict[str, Any] = {}
     for index, name in enumerate(conductor_names):
         density = np.asarray(current_densities[name])
-        winding = (
-            str(winding_names[index])
-            if index < len(winding_names)
-            else name
-        )
+        winding = str(winding_names[index]) if index < len(winding_names) else name
         sign = float(current_signs[index]) if index < len(current_signs) else 1.0
         fraction = float(current_fractions[index]) if index < len(current_fractions) else 1.0
-        expected = (
-            (current_map.get(winding)
-             if winding in current_map
-             else current_map.get("current")
-             if "current" in current_map
-             else (expected_currents[0] if expected_currents else 0.0))
-            * sign * fraction
-        )
+        expected = _expected_conductor_current(
+            current_map, index, winding_names, circuit_names,
+        ) * sign * fraction
         actual = integrated_current(mesh, density, name)
         conductors[name] = {
             "winding": winding,
@@ -221,55 +218,27 @@ def build_result_report(
             "current_error_a": float(abs(actual - expected)),
         }
 
-    core_data = {}
-    if isinstance(core_losses, Mapping):
-        core_items = core_losses.items()
-    else:
-        core_items = [("core", core_losses)]
-    for name, losses in core_items:
-        magnetic, electrical, total = losses
-        core_data[str(name)] = {
+    core_items = core_losses.items() if isinstance(core_losses, Mapping) else [("core", core_losses)]
+    core_data = {
+        str(name): {
             "magnetic_w": float(magnetic),
             "electrical_w": float(electrical),
             "total_w": float(total),
         }
-
-    winding_data: dict[str, Any] = {}
-    solid_by_winding = solid_losses if isinstance(solid_losses, Mapping) else {}
-    litz_by_winding = litz_losses if isinstance(litz_losses, Mapping) else {}
-    if solid_losses is not None and not isinstance(solid_losses, Mapping):
-        solid_by_winding = {"winding": solid_losses}
-    if litz_losses is not None and not isinstance(litz_losses, Mapping):
-        litz_by_winding = {"winding": litz_losses}
-    for name in set(solid_by_winding) | set(litz_by_winding):
-        winding_data[str(name)] = {}
-        if name in solid_by_winding:
-            winding_data[str(name)]["solid"] = _loss_data(solid_by_winding[name])
-        if name in litz_by_winding:
-            winding_data[str(name)]["litz"] = _loss_data(litz_by_winding[name])
-
-    if inductance_h is None:
-        inductance_data = {}
-    elif isinstance(inductance_h, Mapping):
-        inductance_data = _json_value(inductance_h)
-    else:
-        inductance_data = {"winding": _json_value(inductance_h)}
-
-    turn_voltage_data = _json_value(turn_voltages or {})
-    terminal_voltage_data = _json_value(terminal_voltages or {})
-    turn_source_total = (
-        _json_value(sum(turn_voltages.values()))
-        if turn_voltages
-        else None
-    )
-    terminal_total = (
-        _json_value(sum(terminal_voltages.values()))
-        if terminal_voltages
-        else None
+        for name, (magnetic, electrical, total) in core_items
+    }
+    constructions = dict(winding_constructions or {})
+    winding_data = {
+        str(name): {"construction": constructions.get(name), **_loss_data(losses)}
+        for name, losses in (winding_losses or {}).items()
+    }
+    total_loss_w = (
+        sum(item["total_w"] for item in winding_data.values())
+        + sum(item["total_w"] for item in core_data.values())
     )
     data = {
         "schema": "pyMagFEM.result",
-        "version": 1,
+        "version": 2,
         "model": _model_data(model),
         "simulation": {
             "frequency_hz": float(frequency_hz),
@@ -285,14 +254,13 @@ def build_result_report(
             },
         },
         "conductors": conductors,
-        "losses": {"windings": winding_data, "cores": core_data},
+        "losses": {"windings": winding_data, "cores": core_data, "total_w": total_loss_w},
         "voltages": {
-            "turns": turn_voltage_data,
-            "turn_source_total": turn_source_total,
-            "terminals": terminal_voltage_data,
-            "terminal_total": terminal_total,
+            "conductors": _json_value(dict(conductor_voltages or {})),
+            "terminals": _json_value(dict(terminal_voltages or {})),
         },
-        "inductance": inductance_data,
+        "flux_linkages_wb": _json_value(dict(flux_linkages_wb or {})),
+        "apparent_inductance_h": _json_value(dict(apparent_inductance_h or {})),
         "fields": {
             "maximum_abs_b_t": float(np.linalg.norm(flux_density, axis=1).max()),
         },

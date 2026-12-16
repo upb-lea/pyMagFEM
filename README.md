@@ -402,8 +402,20 @@ print(volumes.core_material_volume_m3, volumes.copper_volume_by_winding_m3)
 
 The volume calculation includes shunts and subtracts air gaps. Copper volume
 counts conductors whose material is named `"copper"`, using actual physical
-placements and, for Litz, strand copper area. Reports include model, mesh,
-excitation, field and loss results.
+placements and, for Litz, strand copper area.
+
+`result.report()` summarizes one solve (`"pyMagFEM.result"`, version 2): model,
+mesh, excitation, conductor current checks, and field maximum. It also lists
+winding losses per physical conductor with their construction, core losses per
+disjoint domain (`main_core` and each `shunt:<name>`), and the total loss. Voltages
+are reported per conductor and as winding terminal voltages; voltages of
+different windings are never summed. `flux_linkages_wb` and
+`apparent_inductance_h` are given per winding. The apparent inductance is the
+winding's flux linkage divided by its own circuit current under the applied
+excitation; it equals the self-inductance only when the other windings carry no
+current. Use `fem.inductance_matrix` for self- and mutual inductances. Analyses
+that combine several solves, such as harmonic sweeps, should build their own
+records from the result methods.
 
 Plot a mesh with `fem.plot_mesh(mesh)` and a winding layout with
 `fem.plot_winding_scheme(component)`. For solved fields:

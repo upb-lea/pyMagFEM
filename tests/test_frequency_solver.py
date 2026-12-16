@@ -248,35 +248,69 @@ def test_voltage_simulation_rejects_zero_or_unknown_winding():
         simulation.solve_voltage(1.0, winding="secondary")
 
 
-def test_transformer_report_separates_losses_and_skips_zero_current_inductance(monkeypatch):
+def test_transformer_report_uses_circuit_currents_terminal_voltages_and_core_domains(
+    monkeypatch,
+):
+    from fem import LitzLoss, WindingLosses
     from fem.simulation import FrequencyDomainResult
 
     mesh = _mesh()
-    mesh.conductor_regions["conductor_0"] = np.array([0, 2])
-    mesh.conductor_regions["conductor_1"] = np.array([1, 3])
+    mesh.regions = np.array(["core"] * 4)
+    mesh.conductor_regions = {"conductor_0": np.array([0, 2]), "conductor_1": np.array([1, 3])}
+    mesh.geometry.update({
+        "p_cond_center_1": [[1.5, 0.5], [1.5, 0.5]],
+        "conductor_windings": ["primary", "secondary"],
+        "conductor_circuits": ["input", "output"],
+        "p_shunt_corners": [[[1.2, 0.0], [1.8, 0.3]]],
+        "shunt_names": ["s1"],
+    })
     component = FEMModel(
+        conductors=[
+            Conductor("solid_wire", radius=1e-3),
+            Conductor(
+                "litz_wire", construction="litz", radius=1e-3,
+                strands=100, strand_diameter=1e-4,
+            ),
+        ],
         windings=[
-            Winding("primary", turns=[TurnPlacement(center=[1.5, 0.5])]),
-            Winding("secondary", turns=[TurnPlacement(center=[1.5, 0.5])]),
+            Winding("primary", turns=[TurnPlacement([1.5, 0.5], conductor="solid_wire")],
+                    circuit="input", conductor="solid_wire"),
+            Winding("secondary", turns=[TurnPlacement([1.5, 0.5], conductor="litz_wire")],
+                    circuit="output", conductor="litz_wire"),
         ],
     )
-    component.excitation.circuits = {"primary": 4.5, "secondary": 0.0}
+    component.excitation.circuits = {"input": 4.5, "output": 0.0}
     result = FrequencyDomainResult.from_solution(
         component, mesh, np.zeros(5),
-        {"conductor_0": np.ones(4), "conductor_1": np.full(4, 2.0)},
+        {"conductor_0": np.ones(4), "conductor_1": np.zeros(4)},
+    )
+    losses = {
+        "primary": WindingLosses((LitzLoss(1.0, 0.5),)),
+        "secondary": WindingLosses((LitzLoss(2.0, 1.0),)),
+    }
+    core_losses_by_domain = {"main_core": (1.0, 2.0, 3.0), "shunt:s1": (4.0, 5.0, 9.0)}
+    monkeypatch.setattr(FrequencyDomainResult, "winding_losses", lambda self: losses)
+    monkeypatch.setattr(
+        FrequencyDomainResult, "core_losses",
+        lambda self, domain="all": core_losses_by_domain[domain],
     )
     monkeypatch.setattr(
         FrequencyDomainResult, "winding_flux_linkages",
         lambda self: {"primary": 9e-6, "secondary": 9e-6},
     )
-    monkeypatch.setattr(FrequencyDomainResult, "winding_voltages", lambda self: {})
+    conductor_voltages = {"conductor_0": 1.0 + 1.0j, "conductor_1": 2.0 + 0.0j}
+    monkeypatch.setattr(FrequencyDomainResult, "winding_voltages", lambda self: conductor_voltages)
     monkeypatch.setattr("fem.report.build_result_report", lambda *args, **kwargs: kwargs)
+
     report = result.report()
-    assert report["inductance_h"] == {"primary": 2e-6}
-    losses = report["solid_losses"]
-    assert set(losses) == {"primary", "secondary"}
-    assert len(losses["primary"].per_turn) == len(losses["secondary"].per_turn) == 1
-    assert np.isclose(losses["secondary"].total, 4.0 * losses["primary"].total)
+
+    assert report["apparent_inductance_h"] == {"primary": 2e-6}
+    assert report["flux_linkages_wb"] == {"primary": 9e-6, "secondary": 9e-6}
+    assert report["conductor_voltages"] == conductor_voltages
+    assert report["terminal_voltages"] == {"primary": 1.0 + 1.0j, "secondary": 2.0 + 0.0j}
+    assert report["core_losses"] == core_losses_by_domain
+    assert report["winding_losses"] == losses
+    assert report["winding_constructions"] == {"primary": "solid", "secondary": "litz"}
 
 
 def test_result_report_forwards_complex_terminal_current(monkeypatch):
@@ -300,15 +334,16 @@ def test_result_report_forwards_complex_terminal_current(monkeypatch):
         {"conductor_0": np.ones(4, dtype=complex)},
     )
     monkeypatch.setattr(result, "winding_flux_linkages", lambda: {"primary": 3.0 + 4.0j})
-    monkeypatch.setattr(result, "winding_voltages", dict)
+    monkeypatch.setattr(result, "winding_voltages", lambda: {"conductor_0": 0.0j})
     monkeypatch.setattr(result, "winding_losses", lambda: {"primary": object()})
-    monkeypatch.setattr(result, "core_losses", lambda: (0.0, 0.0, 0.0))
+    monkeypatch.setattr(result, "core_losses", lambda domain="all": (0.0, 0.0, 0.0))
     monkeypatch.setattr(result, "magnetic_flux_density", lambda: np.zeros((4, 2)))
     monkeypatch.setattr("fem.report.build_result_report", lambda *args, **kwargs: kwargs)
 
     report = result.report()
 
     assert report["currents_a"] == {"primary": 1.0 + 2.0j}
+    assert report["apparent_inductance_h"]["primary"] == pytest.approx((3.0 + 4.0j) / (1.0 + 2.0j))
 
 
 def test_loss_summary_does_not_double_count_transport_and_proximity(monkeypatch):
@@ -753,29 +788,54 @@ def test_finite_frequency_preserves_integrated_current():
     )
 
 
-def test_result_report_is_json_safe_and_supports_named_losses():
+def test_result_report_is_json_safe_and_supports_named_losses(capsys):
+    from fem import LitzLoss, WindingLosses
+
     mesh = _mesh()
-    model = FEMModel()
+    mesh.geometry.update({
+        "p_cond_center_1": [[1.5, 0.5], [1.5, 0.5]],
+        "conductor_windings": ["primary", "secondary"],
+        "conductor_circuits": ["input", "output"],
+    })
+    mesh.conductor_regions = {"conductor_0": np.array([0, 1]), "conductor_1": np.array([2, 3])}
     density = np.full(len(mesh.triangles), 2.0 + 1.0j)
     report = build_result_report(
-        model,
+        FEMModel(),
         mesh,
         frequency_hz=900_000.0,
-        currents_a={"primary": 2.0},
-        current_densities={"conductor_0": density},
+        currents_a={"input": 2.0, "output": 0.0},
+        current_densities={"conductor_0": density, "conductor_1": np.zeros(4)},
         flux_density=np.ones((len(mesh.triangles), 2)),
-        inductance_h={"primary": 1.0e-6 + 2.0e-6j},
+        winding_losses={"primary": WindingLosses((LitzLoss(0.5, 0.25),))},
+        winding_constructions={"primary": "litz"},
         core_losses={
-            "core_a": (1.0, 2.0, 3.0),
-            "core_b": (4.0, 5.0, 9.0),
+            "main_core": (1.0, 2.0, 3.0),
+            "shunt:s1": (4.0, 5.0, 9.0),
         },
-        turn_voltages={"conductor_0": 1.0 + 2.0j},
+        conductor_voltages={"conductor_0": 1.0 + 2.0j, "conductor_1": 3.0 + 0.0j},
+        terminal_voltages={"primary": 1.0 + 2.0j, "secondary": 3.0 + 0.0j},
+        flux_linkages_wb={"primary": 2.0e-6 + 4.0e-6j},
+        apparent_inductance_h={"primary": 1.0e-6 + 2.0e-6j},
     )
     data = report.to_dict()
     assert data["schema"] == "pyMagFEM.result"
-    assert set(data["losses"]["cores"]) == {"core_a", "core_b"}
-    assert data["inductance"]["primary"]["magnitude"] == np.sqrt(5.0) * 1e-6
-    assert data["voltages"]["turns"]["conductor_0"]["phase_deg"] == np.degrees(np.arctan2(2.0, 1.0))
+    assert data["version"] == 2
+    assert set(data["losses"]["cores"]) == {"main_core", "shunt:s1"}
+    assert data["losses"]["windings"]["primary"]["construction"] == "litz"
+    assert data["losses"]["windings"]["primary"]["per_conductor_w"][0]["total"] == 0.75
+    assert data["losses"]["total_w"] == pytest.approx(12.75)
+    assert set(data["voltages"]) == {"conductors", "terminals"}
+    assert set(data["voltages"]["terminals"]) == {"primary", "secondary"}
+    assert data["apparent_inductance_h"]["primary"]["magnitude"] == np.sqrt(5.0) * 1e-6
+    assert data["voltages"]["conductors"]["conductor_0"]["phase_deg"] == np.degrees(
+        np.arctan2(2.0, 1.0)
+    )
+    assert data["conductors"]["conductor_1"]["winding"] == "secondary"
+    assert data["conductors"]["conductor_1"]["current_error_a"] == 0.0
+    report.print()
+    output = capsys.readouterr().out
+    assert "secondary terminal voltage: 3.0000 V" in output
+    assert "Total loss: 12.7500 W" in output
 
 
 def test_result_report_preserves_complex_terminal_current(capsys):
@@ -892,9 +952,19 @@ def test_parallel_litz_report_uses_litz_losses():
     result = simulation.solve()
     report = result.report().to_dict()
     losses = report["losses"]["windings"]["secondary"]
-    assert losses["litz"]["total_w"] == result.winding_losses()["secondary"].total
-    assert not losses.get("solid")
+    assert losses["construction"] == "litz"
+    assert losses["total_w"] == result.winding_losses()["secondary"].total
+    assert len(losses["per_conductor_w"]) == 4
     assert all(item["current_error_a"] < 1e-8 for item in report["conductors"].values())
+    assert set(report["losses"]["cores"]) == {"main_core"}
+    assert report["losses"]["cores"]["main_core"]["total_w"] == pytest.approx(
+        result.core_losses()[2]
+    )
+    terminal = report["voltages"]["terminals"]["secondary"]
+    expected_terminal = result.winding_terminal_voltages()["secondary"]
+    assert terminal["real"] == pytest.approx(expected_terminal.real)
+    assert terminal["imaginary"] == pytest.approx(expected_terminal.imag)
+    assert len(report["voltages"]["conductors"]) == 4
 
 
 def test_complex_conductivity_includes_dielectric_loss_angle():
