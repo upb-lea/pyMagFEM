@@ -1,0 +1,681 @@
+\documentclass[a4paper,11pt,oneside]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[margin=25mm]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,arrows.meta,calc,backgrounds}
+\usepackage{listings}
+
+\lstdefinestyle{py}{
+    language=Python,
+    basicstyle=\ttfamily\footnotesize,
+    keywordstyle=\color{blue!60!black}\bfseries,
+    commentstyle=\color{green!40!black}\itshape,
+    stringstyle=\color{red!50!black},
+    showstringspaces=false,
+    columns=fullflexible,
+    keepspaces=true,
+    frame=single,
+    rulecolor=\color{black!25},
+    backgroundcolor=\color{black!3},
+    xleftmargin=2pt, xrightmargin=2pt,
+    aboveskip=6pt, belowskip=6pt,
+}
+\lstset{style=py}
+
+\tikzset{
+    box/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+        inner sep=3pt, minimum height=7mm},
+    ext/.style={box, fill=blue!6},
+    loc/.style={box, fill=black!4},
+    flow/.style={-{Latex[length=2mm]}, semithick},
+}
+
+\let\originalsection\section
+\renewcommand{\section}{\clearpage\originalsection}
+
+\DeclareUrlCommand\codeurl{\urlstyle{tt}%
+    \def\UrlBreaks{\do\_\do/\do.\do-}}
+\DeclareRobustCommand{\code}{\codeurl}
+\Urlmuskip=0mu plus 1mu
+\setlength{\emergencystretch}{3em}
+\pdfstringdefDisableCommands{\def\code#1{\detokenize{#1}}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newenvironment{futuretasks}{%
+    \paragraph{Possible future tasks.}\begin{itemize}\setlength{\itemsep}{0pt}}%
+    {\end{itemize}}
+
+\begin{document}
+
+\begin{titlepage}
+    \centering
+    \vspace*{35mm}
+    \rule{\textwidth}{1.2pt}\par
+    \vspace{8mm}
+    {\Huge\bfseries pyMagFEM\par}
+    \vspace{8mm}
+    {\Large Axisymmetric electromagnetic and thermal FEM for inductors and
+    transformers: package structure and usage\par}
+    \vspace{8mm}
+    \rule{\textwidth}{1.2pt}\par
+    \vfill
+    {\large Till Piepenbrock\par}
+    \vspace{4mm}
+    {\large \today\par}
+\end{titlepage}
+
+\tableofcontents
+
+% ---------------------------------------------------------------------------
+\section{Overview}
+\label{sec:overview}
+
+pyMagFEM is a Python package for 2-D axisymmetric finite-element analysis of
+magnetic components. It supports:
+\begin{itemize}
+    \item construction of winding layouts, cores, air gaps, magnetic shunts,
+    and bobbins from a small number of parameters;
+    \item magnetostatic, frequency-domain, voltage-driven, and nonlinear
+    eddy-current solves with solid and Litz conductors;
+    \item winding and core losses, flux linkages, voltages, and identification
+    of inductance matrices and transformer equivalents;
+    \item steady-state heat conduction with interface layers, clamps, and
+    lumped winding-end connectors.
+\end{itemize}
+Geometry is meshed with Gmsh through \code{pygmsh}. Assembly and solves use
+NumPy and SciPy. The package is general-purpose: design-specific dimensions,
+materials, and operating points belong in the calling project (for example
+\code{hv-magnetics-data}).
+
+\subsection{Package Structure}
+The public namespace \code{pymagfem} exposes two packages
+(Figure~\ref{fig:modules}). \code{model} owns component construction and the
+versioned schema. \code{fem} owns meshing, solving, post-processing, thermal
+analysis, plots, and reports.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1mm, y=1mm]
+    % model package
+    \node[loc, text width=38mm] (chambers) at (22,64)
+        {\code{chambers.py}\\RadialStack, AxialStack,\\WindowStack};
+    \node[loc, text width=38mm] (constructor) at (22,47)
+        {\code{constructor.py}\\conductors, insulation,\\core, gaps, shunts};
+    \node[loc, text width=38mm] (schema) at (22,30)
+        {\code{schema.py}\\FEMModel, load, validate};
+    \node[loc, text width=38mm] (volumes) at (22,16)
+        {\code{volumes.py}\\physical volumes};
+    \begin{scope}[on background layer]
+        \node[draw, dashed, rounded corners, fit=(chambers)(volumes),
+            inner sep=3mm, label={[font=\small\bfseries]above:\code{model}}] {};
+    \end{scope}
+
+    % fem package
+    \node[loc, text width=30mm] (pre) at (75,64)
+        {\code{preprocess.py}\\Gmsh mesh};
+    \node[loc, text width=30mm] (solve) at (75,47)
+        {\code{simulation.py}\\EM solvers};
+    \node[loc, text width=30mm] (post) at (75,30)
+        {\code{losses.py}\\\code{postprocess.py}};
+    \node[loc, text width=30mm] (out) at (75,16)
+        {\code{report.py}, \code{plot.py}};
+    \node[loc, text width=30mm] (tmesh) at (117,64)
+        {\code{thermal_mesh.py}\\TIMs, clamps};
+    \node[loc, text width=30mm] (tsrc) at (117,47)
+        {\code{thermal_sources.py}\\HeatSource};
+    \node[loc, text width=30mm] (tsolve) at (117,30)
+        {\code{thermal.py}\\\code{thermal_connectors.py}};
+    \begin{scope}[on background layer]
+        \node[draw, dashed, rounded corners, fit=(pre)(out)(tmesh)(tsolve),
+            inner sep=3mm, label={[font=\small\bfseries]above:\code{fem}}] {};
+    \end{scope}
+
+    % external packages
+    \node[ext, text width=30mm] (gmsh) at (75,86) {\code{gmsh}, \code{pygmsh}};
+    \node[ext, text width=38mm] (mdb) at (22,-4)
+        {\code{materialdatabase}\\(optional, fitted ferrites)};
+    \node[ext, text width=30mm] (sci) at (75,-4) {\code{numpy}, \code{scipy},
+        \code{matplotlib}};
+
+    \draw[flow] (chambers) -- (constructor);
+    \draw[flow] (constructor) -- (schema);
+    \draw[flow] (schema) -- (volumes);
+    \draw[flow] (schema.east) -- ++(6,0) |- (pre.west);
+    \draw[flow] (gmsh) -- (pre);
+    \draw[flow] (pre) -- (solve);
+    \draw[flow] (solve) -- (post);
+    \draw[flow] (post) -- (out);
+    \draw[flow] (pre) -- (tmesh);
+    \draw[flow] (tmesh) -- (tsrc);
+    \draw[flow] (post.east) -- node[pos=0.4, above left=-1pt, font=\scriptsize]
+        {W/m$^3$} (tsrc.south west);
+    \draw[flow] (tsrc) -- (tsolve);
+    \draw[flow] (mdb.east) -- ++(8,0) |- ($(solve.west)+(0,-2)$);
+    \draw[flow] (sci) -- (out);
+\end{tikzpicture}
+\caption{Modules and data flow. Grey boxes are pyMagFEM modules; blue boxes
+are external packages. The EM loss densities are passed to the thermal heat
+source without interpolation.}
+\label{fig:modules}
+\end{figure}
+
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Location & Contents \\
+\midrule
+\code{model/} & Layout schemes, constructors, schema, volumes \\
+\code{fem/} & Mesh, EM solvers, losses, post-processing, thermal, plots,
+    reports \\
+\code{notebooks/} & \code{example_inductor_minimal}, \code{example_inductor},
+    \code{example_transformer} \\
+\code{example_studies/} & Script-based study (\code{transformer_2kw.py}) \\
+\code{tests/} & \code{pytest} tests \\
+\code{doc/} & This manual \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\subsection{Conventions}
+\begin{itemize}
+    \item Lengths are in metres, frequencies in hertz, temperatures in
+    $^\circ$C, and losses in watts.
+    \item Phasors are peak values with the cosine convention
+    $x(t) = \operatorname{Re}\{\underline{X} e^{j\omega t}\}$.
+    \item Material APIs use relative permeability; assembly uses
+    $\mu = \mu_0 \mu_r$. Lossy permeability is
+    $\underline{\mu}_r = \mu_r' - j\mu_r''$.
+    \item The unknown is the azimuthal vector potential $A_\varphi(r,z)$ on
+    linear (P1) triangles.
+    \item The geometry is fully axisymmetric. A non-axisymmetric feature such
+    as an E-core outer leg is modelled as a complete ring.
+\end{itemize}
+
+\subsection{Installation}
+Python 3.10 or newer is required:
+\begin{lstlisting}[language=bash]
+python -m pip install -e .
+python -m pip install -e ".[dev]"              # notebooks, plotting, tests
+python -m pip install -e ../materialdatabase   # fitted materials (>= 0.4.0)
+\end{lstlisting}
+The fitted \code{materialdatabase.Data} API is not in the PyPI releases up to
+0.3.0, so a local clone of \code{upb-lea/materialdatabase} is needed.
+
+% ---------------------------------------------------------------------------
+\section{Quick Start}
+\label{sec:quick}
+
+The example builds a gapped inductor, meshes it, and solves a current-driven
+operating point.
+\begin{lstlisting}
+import numpy as np
+from pymagfem import fem, model
+
+wire = model.RoundConductor("copper_wire", radius=0.0013, material="copper")
+primary = model.WindingDefinition("primary", wire, turns=14,
+                                  circuit="primary", current=4.5)
+insulation = model.InsulationSpec(c2w_left=0.003, c2w_right=0.00235,
+                                  c2w_top=0.0073, c2w_bottom=0.001, w2w=0.0005)
+layout = model.RadialStack(
+    sections=(model.WindingSection("primary", conductor_count=14,
+                                   parallel_paths=1, layers=2),),
+    split_ins=0.0005,
+).layout(core_area=np.pi * 0.00745**2, windings=(primary,),
+         insulation=insulation)
+component = layout.build_model(air_gaps=(model.AirGapSpec(
+    "center_gap", center_r=0.00745 / 2, center_z=0.0,
+    radial_width=0.00745, axial_length=0.0005),))
+component.materials = [
+    model.Material("core", relative_permeability=1500.0,
+                   permeability_loss_angle_deg=5.0),
+    model.Material("air"),
+    model.Material("copper", conductivity=fem.COPPER_CONDUCTIVITY_AT_20C_S_PER_M),
+]
+component.excitation.frequency = 500e3
+component.excitation.circuits = {"primary": 4.5}
+
+sim = fem.FrequencyDomainSimulation(component)
+mesh = sim.create_mesh(max_size=1e-3, conductor_geometry_size=2.5e-4,
+                       conductor_size=2.5e-4, conductor_max_growth=1.25)
+result = sim.solve()
+print(result.winding_terminal_voltages(), result.loss_summary())
+\end{lstlisting}
+The notebooks in \code{notebooks/} extend this example to measured N49
+material, voltage excitation, and a two-winding transformer.
+
+% ---------------------------------------------------------------------------
+\section{Component Model}
+\label{sec:model}
+
+\subsection{Layout Schemes}
+The high-level schemes place winding sections in the core window:
+\begin{itemize}
+    \item \code{RadialStack}: sections from the inside to the outside;
+    \item \code{AxialStack}: sections from top to bottom;
+    \item \code{WindowStack}: an ordered list of winding sections and
+    \code{MagneticShunt} items with explicit spacings (axial schemes).
+\end{itemize}
+\code{layout(core_area=..., windings=..., insulation=...)} returns a
+\code{WindingSchemeLayout}. Its \code{build_model()} compiles the physical
+placements into an \code{FEMModel}. The center leg is sized from
+\code{core_area}. An optional \code{outer_leg_area} sizes the annular outer
+leg; the yokes remain sized from the center leg. Irregular layouts can be
+built directly with \code{initial_chamber}, \code{split_chamber}, and
+\code{build_chambered_model}.
+
+\begin{lstlisting}
+stack = model.WindowStack(scheme="axial_top_to_bottom", items=(
+    model.WindowStackItem(model.WindingSection("primary", conductor_count=n1),
+                          spacing_after_m=s1),
+    model.WindowStackItem(model.MagneticShunt(name="shunt_1", height_m=h,
+        inner_core_clearance_m=ci, outer_core_clearance_m=co),
+        spacing_after_m=s2),
+    model.WindowStackItem(model.WindingSection("secondary", conductor_count=n2)),
+))
+layout = stack.layout(core_area=a_c, outer_leg_area=a_o,
+                      windings=windings, insulation=insulation)
+component = layout.build_model()
+component.geometry.bobbin = layout.inner_bobbin()   # optional
+\end{lstlisting}
+
+\subsection{Windings and Parallel Paths}
+Electrical turns and physical bundles are separate quantities:
+\begin{itemize}
+    \item \code{WindingDefinition.turns} is the series-turn count $N$ of one
+    parallel path.
+    \item \code{WindingSection.conductor_count} is the number of physical
+    bundles in a section. For $P$ paths, the counts of all sections of a
+    winding sum to $N P$.
+    \item Bundles are assigned to paths round-robin in section order. Each
+    \code{TurnPlacement} records its \code{parallel_path}, path-local
+    \code{turn_index}, and \code{current_fraction} $=1/P$.
+\end{itemize}
+All paths carry the same current. Circulating currents and unequal sharing
+are not solved.
+
+\subsection{Conductors}
+\code{RoundConductor} and \code{RectangularConductor} describe solid
+conductors. \code{RoundConductor.litz(...)} computes one of the bundle
+diameter, fill factor, strand count, and strand diameter from the other
+three:
+\begin{lstlisting}
+litz = model.RoundConductor.litz("litz", strands=420,
+                                 strand_diameter=71e-6, fill_factor=0.55)
+\end{lstlisting}
+Litz strands are not meshed. Each bundle is a homogenized region
+(Section~\ref{sec:em}).
+
+\subsection{Schema and Volumes}
+\code{FEMModel} is a versioned, JSON-serializable model. \code{model.load},
+\code{model.normalize}, and \code{model.validate} read and check it; the
+optional \code{ThermalProperties} and \code{ThermalSettings} store thermal
+data. Models without thermal fields remain loadable.
+\code{model.physical_volume_summary(component)} returns the ferrite volume
+(with shunts, without gaps) and the copper volume per winding. It is
+computed from the placements, without a mesh.
+
+\begin{futuretasks}
+    \item Add a branch topology, so that unequal current sharing and
+    circulating currents between parallel paths can be solved.
+    \item Support shunts in radial stacks.
+\end{futuretasks}
+
+% ---------------------------------------------------------------------------
+\section{Meshing}
+\label{sec:mesh}
+
+The method \code{FrequencyDomainSimulation.create_mesh()} and the function
+\code{fem.build_mesh()} create an \code{AxisymmetricMesh} with Gmsh. Mesh sizes are target lengths in
+metres, not strict edge limits:
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Option & Effect \\
+\midrule
+\code{max_size} & Global target size \\
+\code{conductor_geometry_size} & Size on conductor boundaries \\
+\code{conductor_size} & Skin-depth refinement in solid conductors \\
+\code{conductor_max_growth} & Limit on the interior growth relative to the
+    boundary size ($\geq 1$) \\
+\code{physics_adaptive} & Physics-based refinement \\
+\bottomrule
+\end{tabularx}
+\end{center}
+The mesh keeps one region per physical conductor (\code{conductor_N}) and
+names the ferrite domains \code{main_core} and \code{shunt:<name>}.
+\code{fem.winding_conductor_domains(component, mesh)} maps placement order
+to the conductor regions and checks the mesh. \code{fem.plot_mesh(mesh)} and
+\code{fem.plot_winding_scheme(component)} show the result.
+
+\begin{futuretasks}
+    \item Add a mesh-convergence helper that compares losses and inductances
+    for refined meshes.
+\end{futuretasks}
+
+% ---------------------------------------------------------------------------
+\section{Electromagnetic Solvers}
+\label{sec:em}
+
+\subsection{Formulation}
+In the frequency domain, the solver finds $A_\varphi$ from
+\begin{equation}
+    \nabla\times\left(\frac{1}{\underline{\mu}}\nabla\times\mathbf{A}\right)
+    + j\omega\underline{\sigma}\mathbf{A} = \mathbf{J}_\mathrm{s}.
+\end{equation}
+Conductors are excited in one of two ways:
+\begin{itemize}
+    \item \textbf{Solid conductors} use a total-current constraint. Each
+    conductor ring has an unknown voltage $V$, with
+    $J_\varphi = \sigma\,(V/(2\pi r) - j\omega A_\varphi)$ and
+    $\int J_\varphi\,\mathrm{d}S = I$. Skin and proximity effects are
+    resolved by the mesh.
+    \item \textbf{Litz bundles} use an impressed, uniform current density and
+    the homogenized complex permeability and resistivity of Meeker's model
+    (\code{fem.meeker_litz_properties}). The proximity loss follows from the
+    field in the bundle.
+\end{itemize}
+\code{fem.solve_combined} handles mixed solid and Litz models;
+\code{fem.solve_axisymmetric} provides magnetostatic solves.
+
+\subsection{Current and Voltage Excitation}
+\begin{lstlisting}
+result = sim.solve()                                  # circuit currents
+result = sim.solve_voltage(325.0, winding="primary")  # terminal voltage
+result = fem.solve_operating_point(component, mesh=mesh, frequency_hz=f,
+                                   currents={"primary": i1, "secondary": i2})
+\end{lstlisting}
+\code{solve_voltage()} adjusts one winding current iteratively until the
+terminal voltage is reached and keeps the other currents.
+\code{solve_operating_point()} solves a copy of the model on an existing
+mesh; omitted circuits have zero current. It is intended for harmonic sweeps.
+
+\subsection{Nonlinear Ferrite}
+\code{fem.material_from_materialdatabase()} turns fitted permeability and
+permittivity data into a \code{NonlinearCoreMaterial} at a given frequency and
+temperature:
+\begin{lstlisting}
+import materialdatabase as mdb
+data = mdb.Data()
+mu = data.get_complex_permeability(material=mdb.Material.N49,
+    data_source=mdb.DataSource.LEA_MTB,
+    pv_fit_function=mdb.FitFunction.enhancedSteinmetz)
+eps = data.get_complex_permittivity(material=mdb.Material.N49,
+    data_source=mdb.DataSource.LEA_MTB)
+core = fem.material_from_materialdatabase(mu, eps, frequency=f,
+                                          temperature=100.0)
+result = sim.solve(nonlinear_materials={"core": core})
+\end{lstlisting}
+\code{fem.solve_nonlinear_frequency_domain} is a fixed-point iteration:
+\begin{enumerate}
+    \item evaluate the complex permeability of every core element at the
+    peak flux density $|\hat{B}_e|$ of the previous iterate (zero at the
+    start);
+    \item solve the linear frequency-domain problem;
+    \item relax the flux density,
+    $B^{(k+1)} = \omega B_\mathrm{new} + (1-\omega)B^{(k)}$ with
+    $\omega = 0.85$, until the relative change is below the tolerance
+    (default $2\times10^{-2}$, at most 15 iterations).
+\end{enumerate}
+The nonlinear material replaces the static core permeability and
+conductivity. Its conductivity, including the dielectric response, is held
+fixed during the iteration. Without permittivity data, the core conductivity
+is zero; there is no fallback to the static value.
+
+\subsection{Inductance Identification}
+\begin{lstlisting}
+L = fem.inductance_matrix(component, mesh=mesh, test_current=1.0)
+teq = fem.transformer_equivalent(L, equivalent_type="balanced_leakage")
+teq.print()
+\end{lstlisting}
+\code{inductance_matrix} drives each winding separately and returns the
+complex matrix in henries (rows: linked windings, columns: driven windings).
+The identification is linear, not incremental. \code{transformer_equivalent}
+extracts an inductive T-equivalent from the real part. Besides the default
+balanced leakage (referral ratio $\sqrt{L_{11}/L_{22}}$), it supports
+\code{physical_turns_ratio}, \code{primary_concentrated_leakage}, and
+\code{secondary_concentrated_leakage}.
+
+\begin{futuretasks}
+    \item Add incremental (differential) inductance identification for
+    nonlinear operating points.
+    \item Add harmonic-balance or time-domain coupling for non-sinusoidal
+    excitation of nonlinear cores; at present, callers solve harmonics
+    independently.
+\end{futuretasks}
+
+% ---------------------------------------------------------------------------
+\section{Losses and Post-Processing}
+\label{sec:post}
+
+\code{FrequencyDomainResult} provides field and loss quantities:
+\begin{center}
+\begin{tabularx}{\linewidth}{@{}lL@{}}
+\toprule
+Method & Result \\
+\midrule
+\code{winding_losses()} & Copper loss per winding and per conductor
+    (transport and proximity for Litz) \\
+\code{core_losses(domain=...)} & Magnetic, electrical, and total core loss for
+    \code{"all"}, \code{"main_core"}, or \code{"shunt:<name>"} \\
+\code{loss_densities()} & Elementwise loss densities in W/m$^3$ by component
+    \\
+\code{loss_summary()} & Loss totals \\
+\code{winding_flux_linkages()} & Flux linkage per winding \\
+\code{winding_voltages()} & Per-conductor source voltage (resistive and
+    induced) \\
+\code{winding_terminal_voltages()} & Terminal voltage under ideal sharing \\
+\code{winding_complex_powers()} & Absorbed complex power \\
+\bottomrule
+\end{tabularx}
+\end{center}
+With peak phasors, the element densities are
+\begin{equation}
+    p_\mathrm{el} = \tfrac{1}{2}\operatorname{Re}\{\underline{\mathbf{J}}\cdot
+    \underline{\mathbf{E}}^*\}, \qquad
+    p_\mathrm{mag} = \tfrac{\omega}{2}\,\mu_0\mu_r''\,|\underline{H}|^2 .
+\end{equation}
+They are integrated over the axisymmetric element volumes $2\pi\bar{r}_eA_e$.
+Loss densities and integrated losses have the same decomposition, so a
+density array can be integrated again or used as a heat source. A domain
+selection in \code{core_losses} changes only the integration, not the field
+solution.
+
+\code{fem.analytical_dc_winding_resistances(component)} estimates the DC
+terminal resistance of Litz windings.
+\code{fem.copper_conductivity_at_temperature_s_per_m(T)} corrects the copper
+conductivity; the solvers do not apply it automatically.
+
+\begin{futuretasks}
+    \item Report per-branch series voltages once branch networks are
+    supported.
+\end{futuretasks}
+
+% ---------------------------------------------------------------------------
+\section{Thermal Analysis}
+\label{sec:thermal}
+
+The thermal solver computes steady, axisymmetric heat conduction
+\begin{equation}
+    -\nabla\cdot(k\,\nabla T) = q
+\end{equation}
+on P1 triangles. It reuses the EM mesh and accepts its element loss
+densities directly. All material conductivities and boundary conditions must
+be given explicitly; there are no thermal defaults.
+
+\subsection{Thermal Mesh}
+\code{fem.build_thermal_mesh(mesh, ...)} keeps the EM elements as a prefix
+and adds thermal-only layers outside the core (Figure~\ref{fig:tmesh}):
+\begin{itemize}
+    \item \code{SideTIMSpec} and \code{CornerTIMSpec}: interface layers on the
+    top, right, and bottom faces and in the top-right and bottom-right
+    corners;
+    \item \code{SideClampSpec} and \code{CornerClampSpec}: metal clamps on the
+    same faces, with \code{clamp:<location>} domains.
+\end{itemize}
+A bobbin set with \code{component.geometry.bobbin = layout.inner_bobbin()}
+before meshing is air in the EM solve and a separate \code{bobbin} domain in
+the thermal solve. Interfaces are perfectly bonded.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1mm, y=1mm, font=\scriptsize]
+    \fill[black!12] (0,0) rectangle (60,40);
+    \fill[white] (12,6) rectangle (48,34);
+    \fill[orange!20] (13,7) rectangle (17,33);
+    \node[rotate=90] at (15,20) {bobbin};
+    \foreach \y in {13,17,...,29} {
+        \draw[fill=orange!50] (23,\y) circle (1.6);
+        \draw[fill=teal!40] (40,\y) circle (1.6);
+    }
+    \node at (30,37) {\code{main_core}};
+    \node at (31.5,8.5) {\code{conductor_N}};
+    % TIMs and clamp
+    \fill[blue!25] (0,-4) rectangle (60,0);
+    \fill[blue!25] (60,0) rectangle (64,40);
+    \fill[blue!45] (60,-4) rectangle (64,0);
+    \node at (30,-2) {\code{tim:bottom}};
+    \node[rotate=90] at (62,20) {\code{tim:right}};
+    \fill[gray!55] (0,40) rectangle (60,44);
+    \node at (30,42) {\code{clamp:top}};
+    \draw[blue!45, -{Latex[length=1.5mm]}] (72,-8) node[right, black]
+        {\code{tim:bottom_right}} -- (63,-3);
+    % axis and boundary conditions
+    \draw[dash dot] (0,-10) -- (0,50) node[above] {axis $r=0$ (insulated)};
+    \draw[very thick, blue!70!black] (0,-4) -- (64,-4);
+    \node[below, blue!70!black] at (30,-4) {bottom: \code{FixedTemperature}};
+    \draw[very thick, red!70!black] (64,-4) -- (64,40);
+    \node[right, red!70!black] at (65,20) {right: \code{Insulated}};
+    \draw[very thick, red!70!black] (0,44) -- (60,44) -- (60,40) -- (64,40);
+    \node[above, red!70!black] at (30,44) {top: \code{Insulated}};
+\end{tikzpicture}
+\caption{Thermal domains of a half core window with a bobbin, a bottom TIM,
+a right TIM, a bottom-right corner TIM, and a top clamp. Every exposed
+non-axis boundary needs an explicit condition.}
+\label{fig:tmesh}
+\end{figure}
+
+\subsection{Heat Sources}
+\code{HeatSource} combines contributions. Each contribution is constant per
+element:
+\begin{itemize}
+    \item \code{add_uniform(domain, total_w)}: a uniform density in one
+    domain, scaled to the given power;
+    \item \code{add_loss_densities(densities, components=..., domains=...)}:
+    the elementwise densities of an EM result;
+    \item \code{add_element_density}, \code{add_distributed}, and
+    \code{add_function}: explicit densities or a spatial shape normalized to
+    a target power.
+\end{itemize}
+The element densities are converted to consistent nodal loads,
+$f_i = q_e A_e (\sum_j r_j + r_i)/12$. The factor $2\pi$ is left out of both
+the load vector and the stiffness matrix and is applied only to the reported
+boundary heat flows.
+
+\subsection{Boundary Conditions and Solve}
+\begin{lstlisting}
+thermal_mesh = fem.build_thermal_mesh(mesh,
+    bottom=fem.SideTIMSpec(thickness_m=t_tim, material="tim", n_layers=2))
+heat = fem.HeatSource(thermal_mesh)
+heat.add_loss_densities(result.loss_densities())
+bcs = fem.side_boundary_conditions(thermal_mesh, {
+    "top": fem.Insulated(), "right": fem.Insulated(),
+    "bottom": fem.FixedTemperature(60.0)})
+thermal = fem.solve_thermal(thermal_mesh, materials=materials,
+    domain_materials=domain_materials, heat_source=heat,
+    boundary_conditions=bcs)
+print(thermal.domain_temperatures, thermal.energy_balance_residual_w)
+\end{lstlisting}
+\code{materials} maps names to \code{ThermalMaterial(k_r_w_per_m_k=...)}, and
+\code{domain_materials} maps every thermal domain to a name.
+\code{side_boundary_conditions} assigns the top, right, and bottom
+conditions to every exposed face that points in that direction, including
+the end faces of layers and corner edges. Conflicting fixed temperatures at
+shared corner nodes need \code{boundary_precedence}. The result contains
+nodal and element temperatures, statistics per domain, boundary heat flows,
+the energy-balance residual, and the elementwise heat-flux density
+$-k\nabla T$.
+
+\subsection{Winding-End Connectors}
+\code{fem.winding_end_connectors()} models the leads as lumped conductances.
+For every winding and parallel path, it attaches one link to the first and
+one to the last turn (by \code{turn_index}):
+\begin{equation}
+    G = \frac{k_\mathrm{Cu}\,A_\mathrm{Cu}}{l}, \qquad
+    Q_c = G\,(T_{\mathrm{hot},c} - T_\mathrm{cold}),
+\end{equation}
+where $A_\mathrm{Cu}$ is the strand copper area of one bundle.
+\code{fem.solve_thermal_with_connectors()} removes $Q_c$ uniformly from the
+bundle domain. It iterates with damping until the assumed hot temperature
+matches the bundle's volume-mean FEM temperature:
+\begin{lstlisting}
+links = fem.winding_end_connectors(component, length_m=0.05,
+    copper_conductivity_w_per_m_k=390.0, cold_temperature_c=60.0)
+coupled = fem.solve_thermal_with_connectors(thermal_mesh, materials=materials,
+    domain_materials=domain_materials, heat_source=heat,
+    boundary_conditions=bcs, connectors=links, temperature_tolerance_k=1.0)
+print(coupled.connector_heat_flow_w, coupled.energy_balance_residual_w)
+\end{lstlisting}
+The applied flow is signed, so it heats the bundle when the sink is hotter.
+The report keeps the original source, the connector flows, and both the
+assumed and solved temperatures. The generated heat equals the boundary flow
+plus the connector flow.
+
+\subsection{Plots and Schema}
+\code{fem.plot_thermal_scheme()} shows the domains, materials, and boundary
+conditions on the winding layout. \code{thermal.plot_temperature()} and
+\code{plot_heat_flux_density()} show the solution. Both accept metres or
+millimetres. Thermal settings can be stored in the model
+(\code{ThermalSettings}) and applied with
+\code{build_thermal_mesh(mesh, settings=...)},
+\code{thermal_materials_from_model()}, and
+\code{solve_thermal(..., settings=...)}.
+
+\begin{futuretasks}
+    \item Add convection and radiation boundaries and contact resistance.
+    \item Support anisotropic (Litz) and temperature-dependent conductivity.
+    \item Couple the temperature back into the copper conductivity and
+    ferrite losses.
+    \item Add transient conduction.
+\end{futuretasks}
+
+% ---------------------------------------------------------------------------
+\section{Results, Plots, and Reports}
+\label{sec:results}
+
+\begin{lstlisting}
+result.plot_physical_field(fem.PhysicalField.B)
+result.plot_physical_field(fem.PhysicalField.LOSS_DENSITY, color_scale="log")
+report = result.report()
+report.print()
+report.write_json("result.json")
+\end{lstlisting}
+The available fields are \code{B}, \code{H}, \code{J}, \code{E}, \code{MU},
+\code{MU_REAL}, \code{MU_IMAG}, \code{LOSS_DENSITY}, \code{MAG_LOSS_DENSITY},
+and \code{ELECTRIC_LOSS_DENSITY}. Reports are JSON-serializable and contain
+the model, mesh, excitation, fields, and losses.
+\code{fem.plot_nonlinear_core_material(core)} shows a fitted ferrite.
+
+% ---------------------------------------------------------------------------
+\section{Development and Testing}
+\label{sec:dev}
+
+Run the tests with \code{python -m pytest}. They cover chamber and
+constructor layouts, the frequency solver, inductance matrices, loss
+densities, volumes, imports, and thermal analysis. When extending the
+package, keep the conventions of Section~\ref{sec:overview} and the element
+order of the thermal mesh. Add schema round-trip and old-model loading tests
+when the model format changes.
+
+\begin{futuretasks}
+    \item Add validation cases against analytical or measured results, for
+    example Dowell losses or the inductance of a gapped core.
+    \item Run the tests in continuous integration.
+\end{futuretasks}
+
+\end{document}

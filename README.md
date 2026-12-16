@@ -477,6 +477,10 @@ for that choice. Use `.print()` or `.to_dict()` to inspect the result.
 
 ## Development
 
+A PDF manual with the package structure, conventions, and usage examples is
+in [`doc/documentation.pdf`](doc/documentation.pdf) (source:
+[`doc/documentation.tex`](doc/documentation.tex)).
+
 The public namespace is `pymagfem`; [`model/`](model/) owns construction and
 model validation, and [`fem/`](fem/) owns meshing, solving, post-processing,
 and plotting. The schema and low-level constructors are useful for extensions
