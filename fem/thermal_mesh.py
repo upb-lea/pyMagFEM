@@ -547,13 +547,24 @@ def build_thermal_mesh(
                     )
                 label = f"{owner_name}:{side}"
             else:
-                label = owner_name
-        elif np.all(np.isclose(coordinates[:, 1], z_max, atol=tolerance)):
-            label = "top"
-        elif np.all(np.isclose(coordinates[:, 0], r_max, atol=tolerance)):
+                owner_side = corner
+                if np.ptp(coordinates[:, 1]) <= tolerance:
+                    side = (
+                        "top" if coordinates[0, 1] >= (z_min + z_max) / 2.0 else "bottom"
+                    )
+                elif np.ptp(coordinates[:, 0]) <= tolerance:
+                    side = "right"
+                else:
+                    raise ValueError(
+                        f"could not classify external thermal boundary edge for {owner!r}"
+                    )
+                label = owner_name if side == owner_side else f"{owner_name}:{side}"
+        elif np.ptp(coordinates[:, 1]) <= tolerance:
+            label = (
+                "top" if coordinates[0, 1] >= (z_min + z_max) / 2.0 else "bottom"
+            )
+        elif np.ptp(coordinates[:, 0]) <= tolerance:
             label = "right"
-        elif np.all(np.isclose(coordinates[:, 1], z_min, atol=tolerance)):
-            label = "bottom"
         else:
             raise ValueError(
                 f"could not classify external thermal boundary edge for {owner!r}"

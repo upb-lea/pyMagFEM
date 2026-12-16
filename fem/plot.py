@@ -292,6 +292,7 @@ def plot_thermal_scheme(
     winding_labels: Mapping[str, str] | None = None,
     label_fontsize: float = 8.0,
     show_mm_grid: bool = False,
+    boundary_legend: Literal["label", "condition"] = "label",
 ):
     """Plot the winding layout, thermal interfaces, and external boundary conditions.
 
@@ -299,6 +300,8 @@ def plot_thermal_scheme(
     come from the mesh and can be overridden by ``domain_materials``, as in
     :func:`solve_thermal`. Every exposed non-axis boundary must have an
     explicit condition; the axis is displayed as insulated by symmetry.
+    ``boundary_legend="condition"`` groups exposed boundaries by condition
+    type instead of listing each boundary label.
     Lengths are displayed in metres or millimetres. Returns the axes.
     """
     try:
@@ -316,6 +319,8 @@ def plot_thermal_scheme(
     )
     from .thermal_mesh import ThermalMesh
 
+    if boundary_legend not in {"label", "condition"}:
+        raise ValueError("boundary_legend must be 'label' or 'condition'")
     if not isinstance(mesh, ThermalMesh):
         raise TypeError("mesh must be a ThermalMesh; call build_thermal_mesh first")
     boundary_conditions = _normalize_corner_boundary_conditions(
@@ -401,6 +406,7 @@ def plot_thermal_scheme(
                 scale * mesh.points[edges], colors="#555555", linewidths=0.7, zorder=3,
             ))
 
+    boundary_legend_categories = set()
     for name, edges in mesh.boundary_edges.items():
         if name == "axis":
             color, linestyle, label = "#555555", ":", "axis: symmetry"
@@ -408,9 +414,13 @@ def plot_thermal_scheme(
             condition = boundary_conditions[name]
             if isinstance(condition, FixedTemperature):
                 color, linestyle = "#c0392b", "-"
-                label = f"{name}: {condition.temperature_c:g} °C"
+                label = (
+                    f"{name}: {condition.temperature_c:g} °C"
+                    if boundary_legend == "label" else "Fixed temperature"
+                )
             else:
-                color, linestyle, label = "#2166ac", "--", f"{name}: insulated"
+                color, linestyle = "#2166ac", "--"
+                label = f"{name}: insulated" if boundary_legend == "label" else "Insulated"
         ax.add_collection(LineCollection(
             scale * mesh.points[edges],
             colors=color,
@@ -419,9 +429,11 @@ def plot_thermal_scheme(
             clip_on=False,
             zorder=5,
         ))
-        legend_handles.append(Line2D(
-            [], [], color=color, linestyle=linestyle, linewidth=2.0, label=label,
-        ))
+        if boundary_legend == "label" or label not in boundary_legend_categories:
+            legend_handles.append(Line2D(
+                [], [], color=color, linestyle=linestyle, linewidth=2.0, label=label,
+            ))
+            boundary_legend_categories.add(label)
 
     _plot_domain_limits(mesh, ax, scale)
     ax.set_title("Thermal scheme")

@@ -80,6 +80,13 @@ in the [project README](../../README.md).
   conductivity and exposed non-axis boundary condition is explicit. Thermal
   conduction currently assumes full axisymmetry and omits convection,
   radiation, transient storage, and temperature-dependent properties.
+- `fem.side_boundary_conditions()` expands top/right/bottom conditions to all
+  exposed boundaries by face direction, including side-layer end faces and
+  corner edges. Keep `solve_thermal()` explicit and unchanged; the helper is an
+  optional policy for callers that want side-derived boundary conditions.
+  Exposed side-layer end faces receive their own directional labels, such as
+  `tim:bottom:right`; use the helper rather than assuming a layer has a single
+  boundary condition along its entire perimeter.
 - Clamp layers are thermal-only conforming regions, separate from TIM
   interfaces, with `clamp:<location>` domain and boundary labels. Keep their
   material and exposed boundary conditions explicit; they do not alter the EM

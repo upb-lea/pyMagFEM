@@ -242,6 +242,35 @@ def test_thermal_mesh_preserves_em_prefix_and_builds_conforming_tim_corners():
     assert sum(map(len, thermal.domains.values())) == len(thermal.triangles)
 
 
+def test_thermal_side_conditions_cover_side_layer_ends_and_corner_edges():
+    mesh = build_thermal_mesh(
+        rectangular_mesh(),
+        top=SideTIMSpec(0.1, "top_tim"),
+        right=SideTIMSpec(0.1, "right_tim"),
+        bottom=SideTIMSpec(0.1, "bottom_tim"),
+        bottom_right=CornerTIMSpec("corner_tim"),
+    )
+    assert "tim:top:right" in mesh.boundary_edges
+    assert {
+        "tim:bottom_right:bottom", "tim:bottom_right:right",
+    } <= set(mesh.boundary_edges)
+
+    sides = {
+        "top": FixedTemperature(30.0),
+        "right": FixedTemperature(40.0),
+        "bottom": Insulated(),
+    }
+    expanded = fem.side_boundary_conditions(mesh, sides)
+    assert set(expanded) == set(mesh.boundary_edges) - {"axis"}
+    assert expanded["tim:top:right"] == sides["right"]
+    assert expanded["tim:bottom_right:bottom"] == sides["bottom"]
+    assert expanded["tim:bottom_right:right"] == sides["right"]
+    with pytest.raises(ValueError, match="unknown thermal sides"):
+        fem.side_boundary_conditions(mesh, {**sides, "tim:bottom_right": sides["bottom"]})
+    with pytest.raises(ValueError, match="required for sides"):
+        fem.side_boundary_conditions(mesh, {"top": sides["top"], "right": sides["right"]})
+
+
 @pytest.mark.parametrize("corner_r, corner_z", [(0.08, 0.1), (0.25, 0.3)])
 def test_thermal_mesh_matches_interfaces_for_stepped_corner_thicknesses(corner_r, corner_z):
     mesh = build_thermal_mesh(
@@ -473,11 +502,11 @@ def test_plot_thermal_scheme_shows_clamp_domains_and_boundaries():
         core=Region("core", corners=corners),
         winding_window=Region("window", corners=corners),
     ))
-    boundaries = {
-        "clamp:top": Insulated(),
+    boundaries = fem.side_boundary_conditions(mesh, {
+        "top": Insulated(),
         "right": Insulated(),
         "bottom": FixedTemperature(35.0),
-    }
+    })
     fig, ax = plt.subplots()
     try:
         fem.plot_thermal_scheme(
@@ -577,6 +606,37 @@ def test_plot_thermal_scheme_uses_one_color_and_legend_entry_per_layer_type():
         assert not np.array_equal(
             colors_by_type["tim"][0], colors_by_type["clamp"][0],
         )
+    finally:
+        plt.close(fig)
+
+
+def test_plot_thermal_scheme_can_simplify_boundary_legend():
+    mesh = build_thermal_mesh(
+        rectangular_mesh(),
+        bottom=SideTIMSpec(0.1, "tim"),
+        bottom_right=CornerTIMSpec("tim"),
+    )
+    corners = mesh.geometry["p_outer"]
+    component = FEMModel(geometry=Geometry(
+        core=Region("core", corners=corners),
+        winding_window=Region("window", corners=corners),
+    ))
+    boundaries = fem.side_boundary_conditions(mesh, {
+        "top": Insulated(),
+        "right": FixedTemperature(45.0),
+        "bottom": FixedTemperature(45.0),
+    })
+    fig, ax = plt.subplots()
+    try:
+        fem.plot_thermal_scheme(
+            component, mesh, boundary_conditions=boundaries,
+            boundary_legend="condition", ax=ax,
+        )
+        labels = [text.get_text() for text in ax.get_legend().get_texts()]
+        assert labels.count("Fixed temperature") == 1
+        assert labels.count("Insulated") == 1
+        assert "tim:bottom: 45 °C" not in labels
+        assert "axis: symmetry" in labels
     finally:
         plt.close(fig)
 

@@ -254,11 +254,12 @@ domain_materials = {
     )
     for domain in thermal_mesh.domains
 }
-boundary_conditions = {
+side_conditions = {
     "top": fem.FixedTemperature(60.0),
-    "right": fem.Inulated(),
-    "tim:bottom": fem.FixedTemperature(25.0),
+    "right": fem.Insulated(),
+    "bottom": fem.FixedTemperature(25.0),
 }
+boundary_conditions = fem.side_boundary_conditions(thermal_mesh, side_conditions)
 thermal = fem.solve_thermal(
     thermal_mesh,
     materials={
@@ -320,9 +321,12 @@ JSON-serializable summary including the applied flows, assumed and solved
 temperatures, convergence, heat balance, and underlying thermal report.
 
 Boundary conditions are explicit for every exposed non-axis boundary:
-`FixedTemperature` or `Insulated`. The axis at `r=0` is always insulated by
-symmetry. The solver rejects incompatible fixed temperatures at shared corner
-nodes unless `boundary_precedence` is supplied. Results include nodal and
+`FixedTemperature` or `Insulated`. `fem.side_boundary_conditions()` expands
+top, right, and bottom conditions to exposed core faces, TIM/clamp end faces,
+and corner edges according to the direction each face points. The axis at
+`r=0` is always insulated by symmetry. The solver rejects incompatible fixed
+temperatures at shared corner nodes unless `boundary_precedence` is supplied.
+Results include nodal and
 element temperatures, per-domain statistics, boundary heat flows, and an
 energy-balance residual; `plot_temperature(show_tim=False)` hides the interface
 layers for a core/window view, and `report()` returns a JSON-serializable
@@ -349,8 +353,11 @@ thermal.plot_temperature(ax=axes[1], length_unit="mm")
 ```
 
 The scheme includes winding labels, thermal interface domains and material
-names, exposed boundary conditions, and axis symmetry. `plot_temperature()`
-defaults to metres; both plots accept `"m"` or `"mm"`.
+names, exposed boundary conditions, and axis symmetry. For a concise legend
+that describes only the boundary-condition line styles, pass
+`boundary_legend="condition"`; the default `"label"` legend includes each
+boundary label and its condition. `plot_temperature()` defaults to metres; both
+plots accept `"m"` or `"mm"`.
 
 Thermal data can also be stored with the versioned model schema. Set
 `Material.thermal` to `model.ThermalProperties(k_r_w_per_m_k=..., ...)` and

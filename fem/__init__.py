@@ -80,6 +80,7 @@ from .thermal import (
     Insulated,
     ThermalMaterial,
     ThermalResult,
+    side_boundary_conditions,
     solve_thermal,
     thermal_materials_from_model,
 )
@@ -174,6 +175,7 @@ __all__ = [
                           "plot_thermal_scheme",
                           "plot_winding_scheme",
                           "relative_to_absolute_permeability",
+                          "side_boundary_conditions",
                           "solve_axisymmetric",
                           "solve_combined",
                           "solve_frequency_domain",

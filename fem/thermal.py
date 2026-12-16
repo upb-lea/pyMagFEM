@@ -82,6 +82,37 @@ def _normalize_corner_boundary_conditions(
     return normalized
 
 
+def side_boundary_conditions(
+    mesh: ThermalMesh,
+    conditions: Mapping[str, BoundaryCondition],
+) -> dict[str, BoundaryCondition]:
+    """Expand top, right, and bottom conditions to all exposed mesh boundaries.
+
+    Side-layer end faces and corner edges are assigned by their boundary-label
+    direction. The axis remains governed by symmetry and is not included.
+    """
+    sides = {"top", "right", "bottom"}
+    unknown = set(conditions) - sides
+    missing = sides - set(conditions)
+    if unknown:
+        raise ValueError(f"unknown thermal sides: {sorted(unknown)}")
+    if missing:
+        raise ValueError(f"thermal conditions are required for sides: {sorted(missing)}")
+    if any(not isinstance(value, (FixedTemperature, Insulated))
+           for value in conditions.values()):
+        raise TypeError("conditions must be FixedTemperature or Insulated")
+
+    expanded = {}
+    for boundary in set(mesh.boundary_edges) - {"axis"}:
+        side = boundary.rsplit(":", 1)[-1]
+        if side not in sides:
+            raise ValueError(
+                f"cannot infer a top, right, or bottom side for thermal boundary {boundary!r}"
+            )
+        expanded[boundary] = conditions[side]
+    return expanded
+
+
 @dataclass(frozen=True)
 class DomainTemperature:
     """Temperature statistics for one material domain."""

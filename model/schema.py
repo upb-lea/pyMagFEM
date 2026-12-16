@@ -159,6 +159,9 @@ class ThermalSettings:
             "tim:bottom_right:bottom", "tim:bottom_right:right",
             "clamp:top_right:top", "clamp:top_right:right",
             "clamp:bottom_right:bottom", "clamp:bottom_right:right",
+            "tim:top:right", "tim:right:top", "tim:right:bottom", "tim:bottom:right",
+            "clamp:top:right", "clamp:right:top", "clamp:right:bottom",
+            "clamp:bottom:right",
         }
         unknown_boundaries = set(self.boundary_conditions) - allowed_boundaries
         if unknown_boundaries:
