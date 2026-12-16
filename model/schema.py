@@ -290,7 +290,7 @@ class OutputSettings:
 
 @dataclass
 class FEMModel:
-    schema: str = "pyMagBEM"
+    schema: str = "pyMagFEM"
     version: int = SCHEMA_VERSION
     metadata: Metadata = field(default_factory=Metadata)
     geometry: Geometry = field(default_factory=Geometry)
@@ -475,7 +475,7 @@ def normalize(source: str | Path | Mapping[str, Any] | FEMModel) -> FEMModel:
             geometry_extra,
             _region(g["bobbin"], "bobbin") if g.get("bobbin") is not None else None,
         )
-        model = FEMModel(schema=str(data.get("schema", "pyMagBEM")), version=version, geometry=geometry)
+        model = FEMModel(schema=str(data.get("schema", "pyMagFEM")), version=version, geometry=geometry)
         model.materials = [
             Material(
                 name=str(x["name"]),

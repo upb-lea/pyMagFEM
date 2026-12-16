@@ -268,7 +268,7 @@ def build_result_report(
         else None
     )
     data = {
-        "schema": "pyMagBEM.result",
+        "schema": "pyMagFEM.result",
         "version": 1,
         "model": _model_data(model),
         "simulation": {

@@ -772,7 +772,7 @@ def test_result_report_is_json_safe_and_supports_named_losses():
         turn_voltages={"conductor_0": 1.0 + 2.0j},
     )
     data = report.to_dict()
-    assert data["schema"] == "pyMagBEM.result"
+    assert data["schema"] == "pyMagFEM.result"
     assert set(data["losses"]["cores"]) == {"core_a", "core_b"}
     assert data["inductance"]["primary"]["magnitude"] == np.sqrt(5.0) * 1e-6
     assert data["voltages"]["turns"]["conductor_0"]["phase_deg"] == np.degrees(np.arctan2(2.0, 1.0))
