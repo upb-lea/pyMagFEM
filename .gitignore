@@ -26,6 +26,11 @@ htmlcov/
 # Jupyter artifacts
 .ipynb_checkpoints/
 
+# LaTeX build artifacts
+doc/*.aux
+doc/*.toc
+doc/*.out
+
 # IDE and editor files
 .vscode/
 .idea/
