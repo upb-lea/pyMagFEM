@@ -55,6 +55,7 @@ class Geometry:
     shunts: list[Region] = field(default_factory=list)
     winding_window: Region | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    bobbin: Region | None = None
 
 
 @dataclass
@@ -94,52 +95,57 @@ class ThermalProperties:
 
 @dataclass
 class ThermalSettings:
-    """Serializable thermal interface, material assignment, and boundary setup."""
+    """Serializable thermal layers, material assignment, and boundary setup."""
 
     interfaces: dict[str, dict[str, Any]] = field(default_factory=dict)
     domain_materials: dict[str, str] = field(default_factory=dict)
     boundary_conditions: dict[str, dict[str, Any]] = field(default_factory=dict)
     boundary_precedence: list[str] = field(default_factory=list)
+    clamps: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        allowed_interfaces = {"top", "right", "bottom", "top_right", "bottom_right"}
-        unknown_interfaces = set(self.interfaces) - allowed_interfaces
-        if unknown_interfaces:
-            raise ValueError(f"unknown thermal interfaces: {sorted(unknown_interfaces)}")
-        for name, spec in self.interfaces.items():
-            if (
-                not isinstance(spec, dict)
-                or not isinstance(spec.get("material"), str)
-                or not spec["material"]
-            ):
-                raise ValueError(f"thermal interface {name!r} requires a material name")
-            required = (
-                {"thickness_m"} if name in {"top", "right", "bottom"}
-                else set()
-            )
-            if not required.issubset(spec):
-                raise ValueError(
-                    f"thermal interface {name!r} requires {sorted(required)}"
-                )
-            thickness_keys = (
-                required if required else {"thickness_r_m", "thickness_z_m"}
-            )
-            for key in thickness_keys.intersection(spec):
-                value = spec[key]
-                if key == "thickness_m" and value is None:
-                    raise ValueError(f"thermal interface {name!r} requires a thickness_m")
-                if value is not None and (
-                    isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not isfinite(value) or value < 0.0
+        allowed_layers = {"top", "right", "bottom", "top_right", "bottom_right"}
+        for label, layers in (("thermal interface", self.interfaces), ("clamp", self.clamps)):
+            unknown_layers = set(layers) - allowed_layers
+            if unknown_layers:
+                raise ValueError(f"unknown {label}s: {sorted(unknown_layers)}")
+            for name, spec in layers.items():
+                if (
+                    not isinstance(spec, dict)
+                    or not isinstance(spec.get("material"), str)
+                    or not spec["material"]
                 ):
-                    raise ValueError(f"thermal interface {name!r} {key} must be non-negative")
-            layer_keys = (
-                {"n_layers"} if name in {"top", "right", "bottom"}
-                else {"n_layers_r", "n_layers_z"}
-            )
-            for key in layer_keys.intersection(spec):
-                if isinstance(spec[key], bool) or not isinstance(spec[key], int) or spec[key] < 1:
-                    raise ValueError(f"thermal interface {name!r} {key} must be a positive integer")
+                    raise ValueError(f"{label} {name!r} requires a material name")
+                required = {"thickness_m"} if name in {"top", "right", "bottom"} else set()
+                if not required.issubset(spec):
+                    raise ValueError(f"{label} {name!r} requires {sorted(required)}")
+                thickness_keys = (
+                    required if required else {"thickness_r_m", "thickness_z_m"}
+                )
+                for key in thickness_keys.intersection(spec):
+                    value = spec[key]
+                    if key == "thickness_m" and value is None:
+                        raise ValueError(f"{label} {name!r} requires a thickness_m")
+                    if value is not None and (
+                        isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not isfinite(value) or value < 0.0
+                    ):
+                        raise ValueError(f"{label} {name!r} {key} must be non-negative")
+                layer_keys = (
+                    {"n_layers"} if name in {"top", "right", "bottom"}
+                    else {"n_layers_r", "n_layers_z"}
+                )
+                for key in layer_keys.intersection(spec):
+                    if (
+                        isinstance(spec[key], bool)
+                        or not isinstance(spec[key], int)
+                        or spec[key] < 1
+                    ):
+                        raise ValueError(
+                            f"{label} {name!r} {key} must be a positive integer"
+                        )
+        if set(self.interfaces).intersection(self.clamps):
+            raise ValueError("a location cannot have both a thermal interface and clamp")
         if any(not isinstance(domain, str) or not domain
                or not isinstance(material, str) or not material
                for domain, material in self.domain_materials.items()):
@@ -147,6 +153,15 @@ class ThermalSettings:
         allowed_boundaries = {
             "top", "right", "bottom", "tim:top", "tim:right", "tim:bottom",
             "tim:top_right", "tim:bottom_right",
+            "clamp:top", "clamp:right", "clamp:bottom",
+            "clamp:top_right", "clamp:bottom_right",
+            "tim:top_right:top", "tim:top_right:right",
+            "tim:bottom_right:bottom", "tim:bottom_right:right",
+            "clamp:top_right:top", "clamp:top_right:right",
+            "clamp:bottom_right:bottom", "clamp:bottom_right:right",
+            "tim:top:right", "tim:right:top", "tim:right:bottom", "tim:bottom:right",
+            "clamp:top:right", "clamp:right:top", "clamp:right:bottom",
+            "clamp:bottom:right",
         }
         unknown_boundaries = set(self.boundary_conditions) - allowed_boundaries
         if unknown_boundaries:
@@ -366,6 +381,9 @@ class FEMModel:
             "p_ww": self.geometry.winding_window.corners,
             "p_shunt_corners": [shunt.corners for shunt in self.geometry.shunts],
             "shunt_names": [shunt.name for shunt in self.geometry.shunts],
+            "p_bobbin_corners": (
+                self.geometry.bobbin.corners if self.geometry.bobbin is not None else []
+            ),
             "p_air_gap_center": [g.center for g in gaps if g.center is not None],
             "widths_air_gap": [float((g.size or [0, 0])[0]) for g in gaps],
             "lengths_air_gap": [float((g.size or [0, 0])[1]) for g in gaps],
@@ -441,7 +459,8 @@ def normalize(source: str | Path | Mapping[str, Any] | FEMModel) -> FEMModel:
             key: value
             for key, value in g.items()
             if key not in {
-                "coordinate_system", "core", "air_gaps", "shunts", "winding_window", "window", "extra",
+                "coordinate_system", "core", "air_gaps", "shunts", "winding_window", "window",
+                "extra", "bobbin",
             }
         })
         geometry = Geometry(
@@ -454,6 +473,7 @@ def normalize(source: str | Path | Mapping[str, Any] | FEMModel) -> FEMModel:
             ],
             window,
             geometry_extra,
+            _region(g["bobbin"], "bobbin") if g.get("bobbin") is not None else None,
         )
         model = FEMModel(schema=str(data.get("schema", "pyMagBEM")), version=version, geometry=geometry)
         model.materials = [
@@ -579,6 +599,52 @@ def validate(model: FEMModel | Mapping[str, Any]) -> FEMModel:
             if radial_overlap > 1e-12 and axial_overlap > 1e-12:
                 raise ValueError("magnetic shunts must not overlap")
         shunt_bounds.append(bounds)
+    bobbin = model.geometry.bobbin
+    if bobbin is not None:
+        if bobbin.material != "air":
+            raise ValueError("bobbin must use air electromagnetic material")
+        if len(bobbin.corners) != 4 or any(len(point) != 2 for point in bobbin.corners):
+            raise ValueError("bobbin requires four rectangular corners")
+        coordinates = [(float(point[0]), float(point[1])) for point in bobbin.corners]
+        if not all(isfinite(value) for point in coordinates for value in point):
+            raise ValueError("bobbin corners must be finite")
+        r0, r1 = min(p[0] for p in coordinates), max(p[0] for p in coordinates)
+        z0, z1 = min(p[1] for p in coordinates), max(p[1] for p in coordinates)
+        if (
+            r0 >= r1 or z0 >= z1
+            or set(coordinates) != {(r0, z0), (r0, z1), (r1, z0), (r1, z1)}
+            or r0 < window_bounds[0] or r1 > window_bounds[1]
+            or z0 < window_bounds[2] or z1 > window_bounds[3]
+        ):
+            raise ValueError("bobbin must be a rectangle inside the winding window")
+        for sr0, sr1, sz0, sz1 in shunt_bounds:
+            if min(r1, sr1) - max(r0, sr0) > 1e-12 and min(z1, sz1) - max(z0, sz0) > 1e-12:
+                raise ValueError("bobbin must not overlap a magnetic shunt")
+        definitions = {conductor.name: conductor for conductor in model.conductors}
+        for winding in model.windings:
+            for turn in winding.turns:
+                name = turn.conductor or winding.conductor
+                if name not in definitions:
+                    raise ValueError(f"unknown conductor {name!r} in bobbin overlap check")
+                conductor = definitions[name]
+                r, z = turn.center
+                if conductor.shape == "round":
+                    if conductor.radius is None:
+                        raise ValueError(f"conductor {name!r} requires a radius")
+                    dr = max(r0 - r, 0.0, r - r1)
+                    dz = max(z0 - z, 0.0, z - z1)
+                    overlap = (dr * dr + dz * dz) ** 0.5 < conductor.radius - 1e-12
+                elif conductor.shape == "rectangular":
+                    if conductor.width is None or conductor.height is None:
+                        raise ValueError(f"conductor {name!r} requires width and height")
+                    overlap = (
+                        min(r1, r + conductor.width / 2) - max(r0, r - conductor.width / 2) > 1e-12
+                        and min(z1, z + conductor.height / 2) - max(z0, z - conductor.height / 2) > 1e-12
+                    )
+                else:
+                    raise ValueError(f"unsupported conductor shape: {conductor.shape}")
+                if overlap:
+                    raise ValueError(f"bobbin overlaps conductor in winding {winding.name!r}")
     if not model.conductors and model.windings:
         raise ValueError("at least one conductor is required for windings")
     circuit_names = {c.name for c in model.circuits}

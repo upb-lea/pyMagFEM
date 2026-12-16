@@ -292,6 +292,7 @@ def plot_thermal_scheme(
     winding_labels: Mapping[str, str] | None = None,
     label_fontsize: float = 8.0,
     show_mm_grid: bool = False,
+    boundary_legend: Literal["label", "condition"] = "label",
 ):
     """Plot the winding layout, thermal interfaces, and external boundary conditions.
 
@@ -299,6 +300,8 @@ def plot_thermal_scheme(
     come from the mesh and can be overridden by ``domain_materials``, as in
     :func:`solve_thermal`. Every exposed non-axis boundary must have an
     explicit condition; the axis is displayed as insulated by symmetry.
+    ``boundary_legend="condition"`` groups exposed boundaries by condition
+    type instead of listing each boundary label.
     Lengths are displayed in metres or millimetres. Returns the axes.
     """
     try:
@@ -309,11 +312,20 @@ def plot_thermal_scheme(
     except ImportError as exc:
         raise RuntimeError("plot_thermal_scheme requires matplotlib") from exc
 
-    from .thermal import FixedTemperature, Insulated
+    from .thermal import (
+        FixedTemperature,
+        Insulated,
+        _normalize_corner_boundary_conditions,
+    )
     from .thermal_mesh import ThermalMesh
 
+    if boundary_legend not in {"label", "condition"}:
+        raise ValueError("boundary_legend must be 'label' or 'condition'")
     if not isinstance(mesh, ThermalMesh):
         raise TypeError("mesh must be a ThermalMesh; call build_thermal_mesh first")
+    boundary_conditions = _normalize_corner_boundary_conditions(
+        mesh, boundary_conditions,
+    )
     valid_boundaries = set(mesh.boundary_edges) - {"axis"}
     unknown = set(boundary_conditions) - valid_boundaries
     if unknown:
@@ -331,10 +343,15 @@ def plot_thermal_scheme(
         if unknown_domains:
             raise ValueError(f"material mapping contains unknown domains: {sorted(unknown_domains)}")
         selected_materials.update(domain_materials)
-    tim_domains = sorted(name for name in mesh.domains if name.startswith("tim:"))
-    missing_tim_materials = set(tim_domains) - set(selected_materials)
-    if missing_tim_materials:
-        raise ValueError(f"thermal materials are required for domains: {sorted(missing_tim_materials)}")
+    thermal_layers = sorted(
+        name for name in mesh.domains if name.startswith(("tim:", "clamp:"))
+    )
+    overlay_domains = (["bobbin"] if "bobbin" in mesh.domains else []) + thermal_layers
+    missing_layer_materials = set(thermal_layers) - set(selected_materials)
+    if missing_layer_materials:
+        raise ValueError(
+            f"thermal materials are required for domains: {sorted(missing_layer_materials)}"
+        )
 
     if ax is None:
         _, ax = plt.subplots()
@@ -350,8 +367,19 @@ def plot_thermal_scheme(
 
     legend_handles = []
     colors = plt.get_cmap("tab20")
-    for index, domain in enumerate(tim_domains):
-        color = colors(index % 20)
+    layer_colors = {
+        "bobbin": colors(0),
+        "tim": colors(2),
+        "clamp": colors(4),
+    }
+    category_labels = {"tim": "TIM", "clamp": "Clamp"}
+    legend_categories = set()
+    for domain in overlay_domains:
+        category = (
+            domain.split(":", 1)[0] if domain.startswith(("tim:", "clamp:"))
+            else "bobbin"
+        )
+        color = layer_colors[category]
         ax.add_collection(PolyCollection(
             scale * mesh.points[mesh.triangles[mesh.domains[domain]]],
             facecolors=[color],
@@ -359,18 +387,26 @@ def plot_thermal_scheme(
             alpha=0.5,
             zorder=1,
         ))
-        legend_handles.append(Patch(
-            facecolor=color,
-            alpha=0.5,
-            label=f"{domain}: {selected_materials[domain]}",
-        ))
+        if category not in legend_categories:
+            if category == "bobbin":
+                label = f"{domain}: {selected_materials.get(domain, 'unassigned')}"
+            else:
+                label = category_labels[category]
+            legend_handles.append(Patch(
+                facecolor=color, alpha=0.5, label=label,
+            ))
+            legend_categories.add(category)
 
     for name, edges in mesh.interface_edges.items():
-        if any(domain.startswith("tim:") for domain in name.split("|")):
+        if any(
+            domain == "bobbin" or domain.startswith(("tim:", "clamp:"))
+            for domain in name.split("|")
+        ):
             ax.add_collection(LineCollection(
                 scale * mesh.points[edges], colors="#555555", linewidths=0.7, zorder=3,
             ))
 
+    boundary_legend_categories = set()
     for name, edges in mesh.boundary_edges.items():
         if name == "axis":
             color, linestyle, label = "#555555", ":", "axis: symmetry"
@@ -378,9 +414,13 @@ def plot_thermal_scheme(
             condition = boundary_conditions[name]
             if isinstance(condition, FixedTemperature):
                 color, linestyle = "#c0392b", "-"
-                label = f"{name}: {condition.temperature_c:g} °C"
+                label = (
+                    f"{name}: {condition.temperature_c:g} °C"
+                    if boundary_legend == "label" else "Fixed temperature"
+                )
             else:
-                color, linestyle, label = "#2166ac", "--", f"{name}: insulated"
+                color, linestyle = "#2166ac", "--"
+                label = f"{name}: insulated" if boundary_legend == "label" else "Insulated"
         ax.add_collection(LineCollection(
             scale * mesh.points[edges],
             colors=color,
@@ -389,9 +429,11 @@ def plot_thermal_scheme(
             clip_on=False,
             zorder=5,
         ))
-        legend_handles.append(Line2D(
-            [], [], color=color, linestyle=linestyle, linewidth=2.0, label=label,
-        ))
+        if boundary_legend == "label" or label not in boundary_legend_categories:
+            legend_handles.append(Line2D(
+                [], [], color=color, linestyle=linestyle, linewidth=2.0, label=label,
+            ))
+            boundary_legend_categories.add(label)
 
     _plot_domain_limits(mesh, ax, scale)
     ax.set_title("Thermal scheme")

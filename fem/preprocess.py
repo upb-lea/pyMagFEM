@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from model import FEMModel, load
+from model import FEMModel, load, validate
 
 
 @dataclass
@@ -123,6 +123,29 @@ class AxisymmetricMesh:
             ]))) / 2.0
             areas[str(region)] += area
         return areas
+
+
+def winding_conductor_domains(
+    model: FEMModel, mesh: AxisymmetricMesh | None = None,
+) -> dict[str, tuple[str, ...]]:
+    """Map each winding's physical placement order to conductor domain names.
+
+    If a mesh is supplied, require its conductor regions to match the model.
+    """
+    domains: dict[str, tuple[str, ...]] = {}
+    offset = 0
+    for winding in model.windings:
+        if winding.name in domains:
+            raise ValueError(f"duplicate winding name: {winding.name!r}")
+        domains[winding.name] = tuple(
+            f"conductor_{index}" for index in range(offset, offset + len(winding.turns))
+        )
+        offset += len(winding.turns)
+    if mesh is not None:
+        expected = {name for winding_domains in domains.values() for name in winding_domains}
+        if expected != set(mesh.conductor_regions or {}):
+            raise ValueError("Physical conductor domains do not match the winding placements")
+    return domains
 
 
 def load_geometry(source: str | Path | dict[str, Any] | FEMModel) -> dict[str, Any]:
@@ -275,6 +298,10 @@ def _build_pygmsh(
                     shunt[3] - shunt[2],
                 )
             )
+        bobbin_surfaces = []
+        if g.get("p_bobbin_corners"):
+            r0, r1, z0, z1 = _bounds(g["p_bobbin_corners"])
+            bobbin_surfaces.append(geom.add_rectangle([r0, z0, 0.0], r1 - r0, z1 - z0))
         shapes, widths, heights, radii = _conductor_dimensions(g)
         windings = []
         for c, shape, width, height, radius in zip(
@@ -294,7 +321,7 @@ def _build_pygmsh(
         # source surface and leaves one non-overlapping OCC surface per region.
         geom.boolean_fragments(
             outer_surface,
-            [window_surface, *gap_surfaces, *shunt_surfaces, *windings],
+            [window_surface, *gap_surfaces, *shunt_surfaces, *bobbin_surfaces, *windings],
         )
         if conductor_size is not None and conductor_size <= 0:
             raise ValueError("conductor_size must be positive")
@@ -527,6 +554,10 @@ def build_mesh(
         not np.isfinite(conductor_max_growth) or conductor_max_growth < 1.0
     ):
         raise ValueError("conductor_max_growth must be finite and at least 1")
+    if model.geometry.bobbin is not None:
+        if model._legacy:
+            raise ValueError("bobbin is not supported on a legacy flat geometry model")
+        validate(model)
     g = _geometry_data(model)
     g["materials"] = model.materials
     outer = _bounds(g["p_outer"])

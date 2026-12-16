@@ -104,6 +104,11 @@ network or an unequal-current/circulating-current solution. For example, two
 series turns and four paths require eight bundles, each carrying one quarter
 of the terminal current.
 
+`core_area` sets the center-leg cross-section. Stack `layout()` methods also
+accept an optional `outer_leg_area` in m² for the annular outer leg; when
+omitted, it defaults to `core_area`. The yokes remain sized from the center-leg
+area.
+
 `InsulationSpec` accepts either scalar `w2w` or a symmetric `w2w_matrix` in
 metres, ordered by winding definition. Matrix diagonal values specify
 same-winding spacing; `WindingDefinition.turn_insulation` can override it.
@@ -197,6 +202,35 @@ top-right or bottom-right domain; an omitted corner thickness inherits the
 corresponding side thickness. Each active layer has a material name and at
 least one element through its thickness.
 
+Thermal-only metal clamps use the same side/corner geometry and layer controls,
+but are configured separately with `SideClampSpec` and `CornerClampSpec` (or
+the serializable `ThermalSettings.clamps` mapping). Their domains and exposed
+boundaries are named `clamp:<location>`, distinct from TIM domains. Assign the
+clamp material's thermal conductivity and an explicit boundary condition to
+each exposed clamp surface. A clamp corner layer is needed when side layers
+must form a continuous thermal path around a corner. Interfaces are perfectly
+bonded; contact resistance is not modeled.
+
+```python
+thermal_mesh = fem.build_thermal_mesh(
+    mesh,
+    clamps={
+        "top": fem.SideClampSpec(thickness_m=top_clamp_thickness_m, material="metal"),
+        "right": fem.SideClampSpec(
+            thickness_m=right_clamp_thickness_m, material="metal",
+        ),
+        "top_right": fem.CornerClampSpec(material="metal"),
+    },
+)
+```
+
+For a full-height inner-clearance bobbin, set
+`component.geometry.bobbin = layout.inner_bobbin()` before creating the
+electromagnetic mesh. It is an air-equivalent electromagnetic region and a
+separate `bobbin` thermal domain; explicitly assign its thermal conductivity.
+The rectangle must not overlap conductors or magnetic shunts. Adding it
+fragments the electromagnetic mesh, so rerun electromagnetic solves.
+
 ```python
 thermal_mesh = fem.build_thermal_mesh(
     mesh,
@@ -220,11 +254,12 @@ domain_materials = {
     )
     for domain in thermal_mesh.domains
 }
-boundary_conditions = {
+side_conditions = {
     "top": fem.FixedTemperature(60.0),
-    "right": fem.Inulated(),
-    "tim:bottom": fem.FixedTemperature(25.0),
+    "right": fem.Insulated(),
+    "bottom": fem.FixedTemperature(25.0),
 }
+boundary_conditions = fem.side_boundary_conditions(thermal_mesh, side_conditions)
 thermal = fem.solve_thermal(
     thermal_mesh,
     materials={
@@ -248,14 +283,59 @@ interpolation because the original electromagnetic elements are a prefix of
 the thermal mesh. Sweeps and multi-solve loss accounting can add contributions
 from their own result arrays independently.
 
+`fem.winding_conductor_domains(component, mesh)` maps winding placement order
+to physical `conductor_N` domains and checks that the mesh regions match.
+
+For Litz winding ends, `winding_end_connectors()` creates one lumped thermal
+link at each end of every parallel path. Each link uses the strand copper
+cross-section and its specified full length. The endpoint allocation follows
+the model's idealized path IDs and turn ordering, not verified wiring; contact
+resistance is not included. Supply the copper thermal conductivity, length,
+and reservoir temperature explicitly:
+
+```python
+connectors = fem.winding_end_connectors(
+    component, length_m=connector_length_m,
+    copper_conductivity_w_per_m_k=copper_thermal_conductivity_w_per_m_k,
+    cold_temperature_c=heatsink_temperature_c,
+)
+coupled = fem.solve_thermal_with_connectors(
+    thermal_mesh, materials=materials, domain_materials=domain_materials,
+    heat_source=heat, boundary_conditions=boundary_conditions,
+    connectors=connectors, temperature_tolerance_k=1.0,
+)
+thermal = coupled.thermal_result
+print(coupled.generated_heat_w, coupled.connector_heat_flow_w)
+print(coupled.energy_balance_residual_w)
+```
+
+The damped iteration starts with zero connector flow, compares each assumed
+hot temperature with its solved domain volume mean, and raises on failure to
+converge. Applied connector flow is signed and may heat the component when
+the reservoir is hotter. `connector_flows` records the applied flow and both
+temperatures; they need only agree within the requested tolerance. The
+original source is unchanged, and generated heat equals outward boundary
+flow plus signed connector flow. The FEM solution instead reports the net
+heat input after connector exchange. `coupled.report()` provides a
+JSON-serializable summary including the applied flows, assumed and solved
+temperatures, convergence, heat balance, and underlying thermal report.
+
 Boundary conditions are explicit for every exposed non-axis boundary:
-`FixedTemperature` or `Insulated`. The axis at `r=0` is always insulated by
-symmetry. The solver rejects incompatible fixed temperatures at shared corner
-nodes unless `boundary_precedence` is supplied. Results include nodal and
+`FixedTemperature` or `Insulated`. `fem.side_boundary_conditions()` expands
+top, right, and bottom conditions to exposed core faces, TIM/clamp end faces,
+and corner edges according to the direction each face points. The axis at
+`r=0` is always insulated by symmetry. The solver rejects incompatible fixed
+temperatures at shared corner nodes unless `boundary_precedence` is supplied.
+Results include nodal and
 element temperatures, per-domain statistics, boundary heat flows, and an
 energy-balance residual; `plot_temperature(show_tim=False)` hides the interface
 layers for a core/window view, and `report()` returns a JSON-serializable
 summary.
+
+`heat_flux_density_w_per_m2` contains elementwise radial and axial components
+of `-k grad(T)`. `plot_heat_flux_density()` shows their magnitude and normalized
+direction arrows. These piecewise-constant FEM fluxes are not the conservative
+boundary reaction heat flows reported by the solver.
 
 To compare the component and its cooling setup with the temperature field, use
 the thermal mesh and the same boundary conditions and material mapping passed
@@ -273,8 +353,11 @@ thermal.plot_temperature(ax=axes[1], length_unit="mm")
 ```
 
 The scheme includes winding labels, thermal interface domains and material
-names, exposed boundary conditions, and axis symmetry. `plot_temperature()`
-defaults to metres; both plots accept `"m"` or `"mm"`.
+names, exposed boundary conditions, and axis symmetry. For a concise legend
+that describes only the boundary-condition line styles, pass
+`boundary_legend="condition"`; the default `"label"` legend includes each
+boundary label and its condition. `plot_temperature()` defaults to metres; both
+plots accept `"m"` or `"mm"`.
 
 Thermal data can also be stored with the versioned model schema. Set
 `Material.thermal` to `model.ThermalProperties(k_r_w_per_m_k=..., ...)` and

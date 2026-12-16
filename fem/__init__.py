@@ -61,7 +61,9 @@ from .postprocess import (
                           winding_terminal_voltages,
                           winding_voltages,
 )
-from .preprocess import AxisymmetricMesh, build_mesh, load_geometry, mesh_from_json
+from .preprocess import (
+    AxisymmetricMesh, build_mesh, load_geometry, mesh_from_json, winding_conductor_domains,
+)
 from .report import SimulationResultReport, build_result_report
 from .simulation import FrequencyDomainResult, FrequencyDomainSimulation, solve_operating_point
 from .solver import (
@@ -78,11 +80,21 @@ from .thermal import (
     Insulated,
     ThermalMaterial,
     ThermalResult,
+    side_boundary_conditions,
     solve_thermal,
     thermal_materials_from_model,
 )
+from .thermal_connectors import (
+    ConnectorHeatFlow,
+    ConnectorThermalResult,
+    ThermalConnector,
+    solve_thermal_with_connectors,
+    winding_end_connectors,
+)
 from .thermal_mesh import (
+    CornerClampSpec,
     CornerTIMSpec,
+    SideClampSpec,
     SideTIMSpec,
     ThermalMesh,
     build_thermal_mesh,
@@ -97,7 +109,10 @@ __all__ = [
                           "MU0",
                           "AxisymmetricMesh",
                           "BoundaryCondition",
+                          "CornerClampSpec",
                           "CornerTIMSpec",
+                          "ConnectorHeatFlow",
+                          "ConnectorThermalResult",
                           "DomainTemperature",
                           "FixedTemperature",
                           "FrequencyDomainResult",
@@ -110,9 +125,11 @@ __all__ = [
                           "LossDensities",
                           "NonlinearCoreMaterial",
                           "PhysicalField",
+                          "SideClampSpec",
                           "SideTIMSpec",
                           "SimulationResultReport",
                           "ThermalMaterial",
+                          "ThermalConnector",
                           "ThermalMesh",
                           "ThermalResult",
                           "TransformerEquivalent",
@@ -158,6 +175,7 @@ __all__ = [
                           "plot_thermal_scheme",
                           "plot_winding_scheme",
                           "relative_to_absolute_permeability",
+                          "side_boundary_conditions",
                           "solve_axisymmetric",
                           "solve_combined",
                           "solve_frequency_domain",
@@ -165,11 +183,14 @@ __all__ = [
                           "solve_nonlinear_frequency_domain",
                           "solve_operating_point",
                           "solve_thermal",
+                          "solve_thermal_with_connectors",
                           "solve_voltage_excitation",
                           "thermal_materials_from_model",
                           "total_litz_loss_density",
                           "transformer_equivalent",
                           "winding_complex_powers",
+                          "winding_conductor_domains",
+                          "winding_end_connectors",
                           "winding_copper_losses",
                           "winding_flux_linkage",
                           "winding_flux_linkages",

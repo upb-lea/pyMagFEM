@@ -19,6 +19,7 @@ from model import (
     MagneticShunt,
     RadialStack,
     RectangularConductor,
+    Region,
     RoundConductor,
     SplitDirection,
     WindingDefinition,
@@ -121,6 +122,37 @@ def test_core_for_window_preserves_equal_area_core_sections():
     assert 2.0 * pi * center_radius * yoke_height == pytest.approx(100e-6)
 
 
+def test_core_for_window_can_override_outer_leg_area_independently():
+    from math import pi
+
+    center_leg_area = 229e-6
+    outer_leg_area = 366e-6
+    core = core_for_window(
+        core_area=center_leg_area,
+        outer_leg_area=outer_leg_area,
+        window_outer_radius=0.02,
+        window_half_height=0.01,
+    )
+    center_radius = core.window_inner_radius
+    assert pi * center_radius**2 == pytest.approx(center_leg_area)
+    assert pi * (core.outer_radius**2 - core.window_outer_radius**2) == pytest.approx(
+        outer_leg_area,
+    )
+    yoke_height = core.outer_half_height - core.window_half_height
+    assert 2.0 * pi * center_radius * yoke_height == pytest.approx(center_leg_area)
+
+
+@pytest.mark.parametrize("outer_leg_area", [0.0, -1e-6, float("nan")])
+def test_core_for_window_rejects_invalid_outer_leg_area(outer_leg_area):
+    with pytest.raises(ValueError, match="outer_leg_area"):
+        core_for_window(
+            core_area=100e-6,
+            outer_leg_area=outer_leg_area,
+            window_outer_radius=0.02,
+            window_half_height=0.01,
+        )
+
+
 def test_initial_chamber_applies_core_to_winding_insulation_without_changing_window():
     core = small_core()
     insulation = InsulationSpec(
@@ -219,6 +251,43 @@ def small_winding_layout():
         chamber_width_m=chamber.r_max - chamber.r_min,
         chamber_height_m=chamber.z_max - chamber.z_min,
     )
+
+
+def test_inner_bobbin_round_trip_mesh_and_overlap_validation():
+    from fem import build_thermal_mesh
+
+    layout = small_winding_layout()
+    component = layout.build_model()
+    component.geometry.bobbin = layout.inner_bobbin()
+    restored = normalize(asdict(component))
+    assert restored.geometry.bobbin == component.geometry.bobbin
+    old_model = asdict(component)
+    old_model["geometry"].pop("bobbin")
+    assert normalize(old_model).geometry.bobbin is None
+    mesh = build_mesh(restored, max_size=0.002)
+    thermal = build_thermal_mesh(mesh)
+    assert "bobbin" in thermal.domains
+    assert "bobbin|window" in thermal.interface_edges
+    np.testing.assert_array_equal(thermal.triangles[:len(mesh.triangles)], mesh.triangles)
+    assert np.all(mesh.regions[thermal.domains["bobbin"]] == "air")
+
+    corners = restored.geometry.bobbin.corners
+    restored.geometry.shunts = [Region(
+        "intersecting", material=restored.geometry.core.material,
+        corners=[
+            [corners[0][0], corners[0][1]],
+            [corners[1][0], corners[0][1]],
+            [corners[1][0], 0.0],
+            [corners[0][0], 0.0],
+        ],
+    )]
+    with pytest.raises(ValueError, match="bobbin must not overlap a magnetic shunt"):
+        normalize(restored)
+    restored.geometry.shunts = []
+    restored.geometry.bobbin.corners[1][0] = restored.geometry.winding_window.corners[1][0]
+    restored.geometry.bobbin.corners[2][0] = restored.geometry.winding_window.corners[1][0]
+    with pytest.raises(ValueError, match="bobbin overlaps conductor"):
+        build_mesh(restored, max_size=0.002)
 
 
 @pytest.mark.parametrize(

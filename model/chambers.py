@@ -277,6 +277,19 @@ class WindingSchemeLayout:
     def window_height_m(self) -> float:
         return 2.0 * self.core.window_half_height
 
+    def inner_bobbin(self) -> Region:
+        """Return the full-height inner-clearance bobbin as an air-equivalent region."""
+        r0 = self.core.window_inner_radius
+        r1 = r0 + self.insulation.c2w_left
+        if r1 <= r0:
+            raise ValueError("an inner bobbin requires positive inner core clearance")
+        z = self.core.window_half_height
+        return Region(
+            name="bobbin",
+            material="air",
+            corners=[[r0, -z], [r1, -z], [r1, z], [r0, z]],
+        )
+
     def air_gaps_from_positions(
         self,
         definitions: Sequence[Mapping[str, float]],
@@ -352,6 +365,7 @@ class RadialStack:
         self,
         *,
         core_area: float,
+        outer_leg_area: float | None = None,
         windings: Sequence[WindingDefinition],
         insulation: InsulationSpec,
     ) -> WindingSchemeLayout:
@@ -360,6 +374,7 @@ class RadialStack:
             sections=self.sections,
             split_ins=self.split_ins,
             core_area=core_area,
+            outer_leg_area=outer_leg_area,
             windings=windings,
             insulation=insulation,
         )
@@ -376,6 +391,7 @@ class AxialStack:
         self,
         *,
         core_area: float,
+        outer_leg_area: float | None = None,
         windings: Sequence[WindingDefinition],
         insulation: InsulationSpec,
     ) -> WindingSchemeLayout:
@@ -384,6 +400,7 @@ class AxialStack:
             sections=self.sections,
             split_ins=self.split_ins,
             core_area=core_area,
+            outer_leg_area=outer_leg_area,
             windings=windings,
             insulation=insulation,
         )
@@ -417,6 +434,7 @@ class WindowStack:
         self,
         *,
         core_area: float,
+        outer_leg_area: float | None = None,
         windings: Sequence[WindingDefinition],
         insulation: InsulationSpec,
     ) -> WindingSchemeLayout:
@@ -424,6 +442,7 @@ class WindowStack:
             scheme=self.scheme,
             items=self.items,
             core_area=core_area,
+            outer_leg_area=outer_leg_area,
             windings=windings,
             insulation=insulation,
         )
@@ -463,6 +482,7 @@ def _layout_winding_scheme(
     sections: Sequence[WindingSection],
     split_ins: float,
     core_area: float,
+    outer_leg_area: float | None,
     windings: Sequence[WindingDefinition],
     insulation: InsulationSpec,
 ) -> WindingSchemeLayout:
@@ -533,6 +553,7 @@ def _layout_winding_scheme(
     window_height = chamber_height + insulation.c2w_top + insulation.c2w_bottom
     core = core_for_window(
         core_area=core_area,
+        outer_leg_area=outer_leg_area,
         window_outer_radius=window_outer_radius,
         window_half_height=window_height / 2.0,
     )
@@ -574,6 +595,7 @@ def _layout_window_stack(
     scheme: str,
     items: Sequence[WindowStackItem],
     core_area: float,
+    outer_leg_area: float | None,
     windings: Sequence[WindingDefinition],
     insulation: InsulationSpec,
 ) -> WindingSchemeLayout:
@@ -707,6 +729,7 @@ def _layout_window_stack(
     window_height = chamber_height + insulation.c2w_top + insulation.c2w_bottom
     core = core_for_window(
         core_area=core_area,
+        outer_leg_area=outer_leg_area,
         window_outer_radius=window_outer_radius,
         window_half_height=window_height / 2.0,
     )
@@ -879,6 +902,7 @@ def initial_chamber(
 def core_for_window(
     *,
     core_area: float,
+    outer_leg_area: float | None = None,
     window_outer_radius: float,
     window_half_height: float,
     name: str = "core",
@@ -886,9 +910,10 @@ def core_for_window(
 ) -> CoreSpec:
     """Size the existing equal-area core around a caller-defined winding window.
 
-    The centre-leg radius is derived from ``core_area``. The outer-leg radial
-    section and yokes retain the current equal-area construction convention.
-    All dimensions are in metres and the area is in square metres.
+    The centre-leg radius and yoke thickness are derived from ``core_area``.
+    ``outer_leg_area`` optionally overrides the outer annular-leg section area;
+    by default it equals the centre-leg area. All dimensions are in metres and
+    cross-sectional areas are in square metres.
     """
     if not isfinite(core_area) or core_area <= 0.0:
         raise ValueError("core_area must be finite and positive")
@@ -896,6 +921,10 @@ def core_for_window(
         raise ValueError("window_outer_radius must be finite and positive")
     if not isfinite(window_half_height) or window_half_height <= 0.0:
         raise ValueError("window_half_height must be finite and positive")
+    if outer_leg_area is None:
+        outer_leg_area = core_area
+    elif not isfinite(outer_leg_area) or outer_leg_area <= 0.0:
+        raise ValueError("outer_leg_area must be finite and positive")
     center_radius = sqrt(core_area / pi)
     if window_outer_radius <= center_radius:
         raise ValueError("window_outer_radius must exceed the center-leg radius")
@@ -903,7 +932,7 @@ def core_for_window(
     return CoreSpec(
         name=name,
         material=material,
-        outer_radius=sqrt(window_outer_radius**2 + core_area / pi),
+        outer_radius=sqrt(window_outer_radius**2 + outer_leg_area / pi),
         outer_half_height=window_half_height + yoke_thickness,
         window_inner_radius=center_radius,
         window_outer_radius=window_outer_radius,
