@@ -64,8 +64,13 @@ in the [project README](../../README.md).
 - Follow the [winding and parallel-path instructions](winding-parallel-paths.instructions.md)
   for physical placements, equal sharing, and branch-model limitations.
   In the frequency-domain facade, solid conductors use total-current
-  constraints; Litz bundles are homogenized and use impressed current density
-  with effective properties.
+  constraints; Litz bundles are homogenized and use impressed current density.
+  Their complex effective permeability enters the stiffness in every current
+  mode. Keep Meeker properties in the cosine convention for loss evaluation;
+  use `for_phasor()` for assembly, H and voltages. Impressed bundle voltages
+  use the source's centroid radius, not the inverse-radius quadrature of
+  total-current rings. Check terminal power against transport plus proximity
+  losses with a lossless core under both phasor conventions.
 - Nonlinear core permeability and conductivity override the static core values
   in the nonlinear solve and loss calculations. Passing no permittivity to
   `material_from_materialdatabase()` gives zero nonlinear conductivity; it

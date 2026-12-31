@@ -303,9 +303,13 @@ def solve_frequency_domain(
     selects ``"total_current"`` or ``"fixed_current_density"`` per conductor.
     Fixed-density conductors use ``fixed_current_density`` and do not receive a
     ring-voltage unknown. Conductivity and skin effect are assembled only for
-    total-current conductors. ``nonlinear_tolerance`` overrides the relative
-    update threshold when ``nonlinear_materials`` is supplied; ``None`` keeps
-    the nonlinear solver default.
+    total-current conductors. ``litz_properties`` supply the complex effective
+    permeability of every Litz conductor in either mode, so the solved field
+    includes the strand proximity reaction. Supply cosine-convention Litz
+    properties in both cases; the solver conjugates them for ``"sine"``.
+    ``nonlinear_tolerance`` overrides the relative update threshold when
+    ``nonlinear_materials`` is supplied; ``None`` keeps the nonlinear solver
+    default.
 
     ``conductor_conductivities`` maps physical conductor names to complex S/m
     and overrides the scalar bulk ``conductivity`` fallback. Effective Litz
@@ -336,12 +340,13 @@ def solve_frequency_domain(
         raise ValueError("mesh.conductor_regions is required")
     target = _target_currents(mesh, currents, names)
     modes = _mode_map(mesh, current_modes, names)
-    litz_properties_by_conductor = _conductor_values(
-        mesh, litz_properties, names
-    )
-    for name, properties in litz_properties_by_conductor.items():
-        if properties is not None and not isinstance(properties, LitzProperties):
+    litz_properties_by_conductor: dict[str, LitzProperties] = {}
+    for name, properties in _conductor_values(mesh, litz_properties, names).items():
+        if properties is None:
+            continue
+        if not isinstance(properties, LitzProperties):
             raise TypeError(f"Litz properties for '{name}' must be LitzProperties")
+        litz_properties_by_conductor[name] = properties.for_phasor(phasor_convention)
     fixed_density = _conductor_values(mesh, fixed_current_density, names)
     constrained_names = [name for name in names if modes[name] == "total_current"]
     # Impressed-density sources and DC solves without voltages do not use Ohm's law.
@@ -498,7 +503,9 @@ def solve_frequency_domain(
             material_mu = MU0 * complex(region_mu[ei])
         else:
             material_mu = MU0 * complex(region_mu)
-        if litz is not None and modes.get(conductor_name) == "total_current":
+        if litz is not None:
+            # The homogenized bundle permeability carries the strand
+            # proximity reaction, including for impressed-density bundles.
             material_mu = litz.absolute_permeability
         # Match the working magnetostatic formulation: the cylindrical
         # operator is evaluated through the transformed basis r*A_phi.

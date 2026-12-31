@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Literal
@@ -666,14 +666,19 @@ def winding_voltages(
     conductivity: float = 58e6,
     phasor_convention: str = "cosine",
     conductor_conductivities: Mapping[str, complex] | None = None,
+    *,
+    impressed_conductors: Collection[str] = (),
 ) -> dict[str, complex]:
-    """Return the per-conductor ring-source voltages.
+    """Return per-conductor source voltages, aligned to winding polarity.
 
     The source voltage is reconstructed from the constitutive relation used by
     the frequency-domain solver. It already contains both the resistive and
     induced contributions; adding an induced-voltage estimate to a loss-based
     resistance drop would count the field contribution twice. Optional
-    per-conductor conductivities support homogenized conductor models.
+    per-conductor conductivities must use the selected phasor convention.
+    ``impressed_conductors`` names uniformly driven bundles whose voltage
+    uses the same centroid radius as the impressed source. Other conductors
+    use the ring-voltage constraint's inverse-radius quadrature.
     """
     if current == 0:
         raise ValueError("current must be non-zero")
@@ -716,18 +721,16 @@ def winding_voltages(
                 )
                 / 2.0
             )
-            inverse_radius = sum(
-                weight / max(float(np.dot(barycentric, xy[:, 0])), 1e-12)
-                for weight, barycentric in _TRIANGLE_QUADRATURE
-            )
-            voltage += area * (
-                2.0
-                * np.pi
-                / inverse_radius
-                * (
-                    density[element] / conductor_conductivity
-                    + omega_sign * 2.0 * np.pi * float(frequency) * np.mean(a_phi[nodes])
+            if name in impressed_conductors:
+                radius = xy[:, 0].mean()
+            else:
+                radius = 1.0 / sum(
+                    weight / max(float(np.dot(barycentric, xy[:, 0])), 1e-12)
+                    for weight, barycentric in _TRIANGLE_QUADRATURE
                 )
+            voltage += area * 2.0 * np.pi * radius * (
+                density[element] / conductor_conductivity
+                + omega_sign * 2.0 * np.pi * float(frequency) * np.mean(a_phi[nodes])
             )
             area_total += area
         result[name] = float(signs[index]) * voltage / area_total

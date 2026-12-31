@@ -944,13 +944,20 @@ def test_frequency_solver_uses_litz_effective_properties():
     mesh = _mesh()
     properties = meeker_litz_properties(200e3, strand_diameter=0.14e-3, fill_factor=0.9)
     reference, _ = solve_frequency_domain(mesh, frequency=200e3, currents=2.0)
-    coupled, _ = solve_frequency_domain(
+    coupled, _, voltages = solve_frequency_domain(
         mesh,
         frequency=200e3,
         currents=2.0,
         litz_properties={"conductor_0": properties},
+        return_voltages=True,
     )
     assert np.linalg.norm(coupled - reference) > 1e-15
+    sine, _, sine_voltages = solve_frequency_domain(
+        mesh, frequency=200e3, currents=2.0, phasor_convention="sine",
+        litz_properties={"conductor_0": properties}, return_voltages=True,
+    )
+    np.testing.assert_allclose(sine, coupled.conjugate())
+    assert sine_voltages["conductor_0"] == pytest.approx(voltages["conductor_0"].conjugate())
 
 
 def test_litz_fixed_density_uses_homogenized_current_excitation():
@@ -1101,7 +1108,7 @@ def test_parallel_current_targets_and_flux_linkages():
     assert np.isclose(winding_flux_linkages(mesh, field)["secondary"], reference / 4.0)
 
 
-def test_parallel_litz_simulation_splits_terminal_current():
+def _litz_simulation(turns, parallel_paths):
     from fem import FrequencyDomainSimulation
     from model import (
         ChamberWindingAssignment,
@@ -1122,25 +1129,48 @@ def test_parallel_litz_simulation_splits_terminal_current():
     )
     component = build_chambered_model(
         core=core,
-        windings=(WindingDefinition("secondary", conductor, 1),),
+        windings=(WindingDefinition("secondary", conductor, turns),),
         root_chamber=chamber,
         assignments=(ChamberWindingAssignment(
-            chamber, "secondary", conductor_count=4, parallel_paths=4,
+            chamber, "secondary", conductor_count=4, parallel_paths=parallel_paths,
         ),),
         insulation=insulation,
     )
     component.excitation.frequency = 200e3
     component.excitation.circuits = {"secondary": 4.0}
     simulation = FrequencyDomainSimulation(component)
-    mesh = simulation.create_mesh(max_size=0.003)
+    simulation.create_mesh(max_size=0.003)
+    return simulation
+
+
+def test_parallel_litz_simulation_splits_terminal_current():
+    simulation = _litz_simulation(turns=1, parallel_paths=4)
     result = simulation.solve()
     assert len(result.litz_properties) == 4
     for name, density in result.current_densities.items():
-        assert np.isclose(integrated_current(mesh, density, name), 1.0)
+        assert np.isclose(integrated_current(result.mesh, density, name), 1.0)
     losses = result.winding_losses()["secondary"]
     assert len(losses.per_turn) == 4
     assert losses.transport > 0.0
     assert losses.proximity > 0.0
+
+
+@pytest.mark.parametrize(("turns", "parallel_paths"), [(4, 1), (1, 4)])
+def test_litz_terminal_power_includes_proximity_loss(turns, parallel_paths):
+    simulation = _litz_simulation(turns, parallel_paths)
+    powers = {}
+    fields = {}
+    for convention in ("cosine", "sine"):
+        simulation.model.excitation.phasor_convention = convention
+        result = simulation.solve()
+        losses = result.winding_losses()["secondary"]
+        powers[convention] = result.winding_complex_powers()["secondary"]
+        fields[convention] = result.magnetic_field_intensity()
+        assert losses.proximity > 0.5 * losses.transport
+        assert powers[convention].real == pytest.approx(losses.total, rel=1e-8)
+
+    assert powers["sine"] == pytest.approx(powers["cosine"].conjugate(), rel=1e-10)
+    np.testing.assert_allclose(fields["sine"], fields["cosine"].conjugate(), atol=1e-10)
 
 
 def test_domainc_block_comparison_shows_radial_basis_difference():

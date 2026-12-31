@@ -12,12 +12,26 @@ from .preprocess import AxisymmetricMesh
 
 @dataclass(frozen=True)
 class LitzProperties:
-    """Frequency-dependent effective properties of a Litz-wire region."""
+    """Effective bundle properties, supplied in the cosine convention."""
 
     absolute_permeability: complex
     resistivity: complex
     conductivity: complex
     dimensionless_frequency: float
+
+    def for_phasor(self, phasor_convention: str) -> LitzProperties:
+        """Convert cosine material data to the field solver's time convention."""
+        if phasor_convention == "cosine":
+            return self
+        if phasor_convention != "sine":
+            raise ValueError("phasor_convention must be 'cosine' or 'sine'")
+        return LitzProperties(
+            absolute_permeability=self.absolute_permeability.conjugate(),
+            resistivity=self.resistivity.conjugate(),
+            conductivity=self.conductivity.conjugate(),
+            dimensionless_frequency=self.dimensionless_frequency,
+        )
+
 
 @dataclass(frozen=True)
 class LitzLoss:

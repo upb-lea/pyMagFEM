@@ -152,8 +152,11 @@ For Litz, use `RoundConductor` with `construction="litz"`, `strands`, and the
 bare `strand_diameter`, or use `RoundConductor.litz(...)` to calculate one of
 bundle diameter, fill factor, strand count, and strand diameter from the other
 three. A calculated strand count is rounded to an integer. Strands are
-homogenized, not individually meshed. `winding_losses()` sums losses for all
-physical bundles; do not divide again by the path count. The older
+homogenized, not individually meshed: each bundle carries an impressed,
+uniform current density, and Meeker's complex effective permeability is
+assembled into the field solve. Terminal power includes both transport and
+proximity losses for cosine and sine excitation. `winding_losses()` sums losses for all physical
+bundles; do not divide again by the path count. The older
 `winding_copper_losses()` result method is solid-only and rejects Litz.
 `fem.analytical_dc_winding_resistances(component)` estimates terminal DC
 resistance for windings with Litz strand data.
@@ -390,6 +393,12 @@ and induced contributions; `winding_terminal_voltages()` combines them by
 winding using the ideal current fractions. It does not solve per-branch
 voltage mismatch. `winding_complex_powers()` returns absorbed complex powers
 using peak phasors.
+
+The simulation handles the Litz phasor convention automatically. Supply
+`meeker_litz_properties()` values unchanged to `solve_frequency_domain()`.
+When calling `fem.winding_voltages()` directly, pass uniformly driven bundle
+names in `impressed_conductors` and use conductivities in the excitation
+convention (`properties.for_phasor(convention).conductivity`).
 
 ```python
 report = result.report()

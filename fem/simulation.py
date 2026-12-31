@@ -100,8 +100,10 @@ class FrequencyDomainResult:
 
     Per-conductor conductivity and effective Litz properties are retained on
     the result so losses and voltages use the solve's material values rather
-    than a single winding-wide copper conductivity. Linear core conductivity
-    includes the dielectric contribution at ``frequency_hz``.
+    than a single winding-wide copper conductivity. Litz data retain the
+    cosine convention for loss evaluation; fields and voltages use the
+    excitation convention. Linear core conductivity includes the dielectric
+    contribution at ``frequency_hz``.
     """
 
     model: FEMModel
@@ -152,7 +154,9 @@ class FrequencyDomainResult:
         and ``conductor_conductivities`` override matching derived entries.
         Pass the effective properties used by the external solve if they differ
         from the model. Effective Litz conductivity takes precedence over a
-        matching conductivity-map entry during post-processing.
+        matching conductivity-map entry during post-processing. Include solved
+        ring voltages in ``turn_voltages`` for total-current Litz conductors;
+        other Litz bundles are treated as uniformly impressed sources.
         """
         return cls(
             model=model,
@@ -188,7 +192,8 @@ class FrequencyDomainResult:
             flux_density = self.magnetic_flux_density()
             for name, properties in self.litz_properties.items():
                 elements = self.mesh.conductor_regions[name]
-                field_intensity[elements] = flux_density[elements] / properties.absolute_permeability
+                litz = properties.for_phasor(self.model.excitation.phasor_convention)
+                field_intensity[elements] = flux_density[elements] / litz.absolute_permeability
         return field_intensity
 
     def winding_copper_losses(self) -> WindingLosses:
@@ -301,6 +306,11 @@ class FrequencyDomainResult:
         return winding_flux_linkages(self.mesh, self.a_phi)
 
     def winding_voltages(self) -> dict[str, complex]:
+        convention = self.model.excitation.phasor_convention
+        litz = {
+            name: properties.for_phasor(convention)
+            for name, properties in self.litz_properties.items()
+        }
         return winding_voltages(
             self.mesh,
             self.a_phi,
@@ -308,11 +318,12 @@ class FrequencyDomainResult:
             self._representative_current(),
             self.frequency_hz,
             conductivity=self.conductivity,
-            phasor_convention=self.model.excitation.phasor_convention,
+            phasor_convention=convention,
             conductor_conductivities=effective_conductivities(
                 list(self.mesh.conductor_regions or {}), self.conductivity,
-                self.conductor_conductivities, self.litz_properties,
+                self.conductor_conductivities, litz,
             ),
+            impressed_conductors=litz.keys() - self.turn_voltages.keys(),
         )
 
     def winding_terminal_voltages(self) -> dict[str, complex]:
@@ -562,8 +573,9 @@ class FrequencyDomainSimulation:
         """Solve the configured peak-current excitation and retain material data.
 
         Solid conductors use their assigned material conductivity and total
-        current constraints. Litz bundles retain the existing impressed-density
-        source model, with effective properties used for losses and voltages.
+        current constraints. Litz bundles use an impressed bundle current
+        density; their complex effective permeability is assembled in the field
+        solve, and their effective resistivity is used for losses and voltages.
         Nonlinear core permeability and conductivity are forwarded together;
         ``nonlinear_tolerance`` optionally relaxes or tightens field convergence.
         """
