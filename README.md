@@ -505,3 +505,33 @@ Run tests with `python -m pytest`. Runtime dependencies are in
 [`requirements.txt`](requirements.txt), development dependencies in
 [`requirements-dev.txt`](requirements-dev.txt), and package metadata in
 [`pyproject.toml`](pyproject.toml).
+
+### AC accuracy and speed benchmark
+
+Run the [PQ4040 benchmark](example_studies/benchmark_ac.py) from the repository root:
+
+```sh
+python -m example_studies.benchmark_ac --quick
+python -m example_studies.benchmark_ac --baseline HEAD
+python -m example_studies.benchmark_ac --baseline HEAD~1 --case mixed
+```
+
+Without `--baseline`, only the working tree runs. Use `HEAD` for uncommitted
+solver edits or `HEAD~1` after committing. Only use trusted local revisions:
+the benchmark imports their `fem` code temporarily, sharing the working tree's
+model and study, without switching branches. Mesh fingerprints must match.
+
+The 100 kHz cases are `mixed` (5 A Litz primary, -41.67 A foil secondary,
+peak), `conductive` (same load with a 1 S/m test core), and `litz` (primary
+only). The benchmark checks terminal active power against losses, physical
+conductor currents, and foil and conductive-core heat against independent
+8 x 8 Gauss integration of the solved field. Absolute errors above 1e-7 W
+or 1e-7 A fail the working-tree run. Baseline failures are reported separately.
+These are consistency checks, not proof of mesh convergence or hardware accuracy.
+
+After an untimed accuracy run, the benchmark measures 12 fresh meshes and
+40 repeated solves on the last mesh per case and version. It reports median
+milliseconds, timing terminal voltages separately from solve plus losses.
+Comparisons alternate execution order and show median paired time changes
+with 95% bootstrap intervals (negative means faster). Timing is informational;
+`--quick` uses just one fresh mesh and two repeats for smoke testing.

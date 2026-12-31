@@ -132,3 +132,8 @@ result/report paths. Use focused tests in [`tests/`](../../tests/) for the
 affected contracts, including serialization and older-model loading when the
 schema changes. Run affected examples or notebook cells when practical; avoid
 committing generated results or unrelated notebook output.
+
+For AC changes, run `python -m example_studies.benchmark_ac --quick` for the
+PQ4040 numerical checks. Compare uncommitted solver changes against a trusted
+`HEAD` with `python -m example_studies.benchmark_ac --baseline HEAD`. Use
+the full paired runs, not smoke-test timings, for performance claims.
