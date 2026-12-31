@@ -20,16 +20,10 @@ from scipy.sparse.linalg import spsolve
 from .constitutive import effective_conductivities
 from .litz import LitzProperties
 from .nonlinear import NonlinearCoreMaterial
-from .physics import complex_conductivity, complex_relative_permeability
+from .physics import complex_conductivity, complex_relative_permeability, phasor_sign
 from .preprocess import AxisymmetricMesh
+from .quadrature import mean_inverse_radius
 from .solver import MU0, solve_axisymmetric
-
-_TRIANGLE_QUADRATURE = (
-    (-27.0 / 48.0, (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)),
-    (25.0 / 48.0, (0.6, 0.2, 0.2)),
-    (25.0 / 48.0, (0.2, 0.6, 0.2)),
-    (25.0 / 48.0, (0.2, 0.2, 0.6)),
-)
 
 
 def compare_domainc_blocks(
@@ -125,12 +119,8 @@ def compare_domainc_blocks(
             for node in nodes:
                 ring_B[node, ci] += area * float(conductivity) / (6.0 * np.pi)
                 ring_D[ci, node] += area / 3.0
-            inverse_radius = 0.0
-            for weight, barycentric in _TRIANGLE_QUADRATURE:
-                radius_q = max(float(np.dot(barycentric, radii)), 1e-12)
-                inverse_radius += weight / radius_q
             ring_H[ci, ci] += (
-                float(conductivity) * area * inverse_radius / (2.0 * np.pi)
+                float(conductivity) * area * mean_inverse_radius(radii) / (2.0 * np.pi)
             )
             for node in nodes:
                 domainc_B[node, ci] += (
@@ -297,7 +287,11 @@ def solve_frequency_domain(
 ) -> tuple[np.ndarray, dict[str, np.ndarray]] | tuple[
     np.ndarray, dict[str, np.ndarray], dict[str, complex]
 ]:
-    """Solve complex ``A_phi`` and return element current densities by conductor.
+    """Solve complex ``A_phi`` and return element-mean current densities by conductor.
+
+    For solid AC losses, request ``return_voltages=True`` and pass the raw
+    ring voltages and nodal ``A_phi`` to ``loss_densities``. Element means
+    preserve integrated current, not the within-element variation of Joule heat.
 
     ``currents`` maps constrained conductors to total amperes. ``current_modes``
     selects ``"total_current"`` or ``"fixed_current_density"`` per conductor.
@@ -322,8 +316,7 @@ def solve_frequency_domain(
         raise ValueError("frequency and conductivity must be non-negative")
     if return_voltages and conductivity == 0:
         raise ValueError("conductivity must be positive when returning conductor voltages")
-    if phasor_convention not in {"cosine", "sine"}:
-        raise ValueError("phasor_convention must be 'cosine' or 'sine'")
+    sign = phasor_sign(phasor_convention)
     if nonlinear_tolerance is not None and (
         not np.isfinite(nonlinear_tolerance) or nonlinear_tolerance <= 0.0
     ):
@@ -331,9 +324,6 @@ def solve_frequency_domain(
     if nonlinear_tolerance is not None and not nonlinear_materials:
         raise ValueError("nonlinear_tolerance requires nonlinear_materials")
     omega = 2.0 * np.pi * float(frequency)
-    # For Re{u exp(+j omega t)}, d/dt becomes +j*omega.  The sine
-    # convention used by the public API reverses that sign.
-    sign = 1j if phasor_convention == "cosine" else -1j
     n = len(mesh.points)
     names = list((mesh.conductor_regions or {}).keys())
     if not names:
@@ -485,6 +475,11 @@ def solve_frequency_domain(
         if modes[name] == "total_current":
             constrained_index = constrained_indices[name]
             element_constrained[indices[unassigned]] = constrained_index
+    constrained_elements = np.flatnonzero(element_constrained >= 0)
+    inverse_radii = np.zeros(len(mesh.triangles))
+    inverse_radii[constrained_elements] = mean_inverse_radius(
+        mesh.points[mesh.triangles[constrained_elements], 0]
+    )
     for ei, ((nodes, area, gradients, r, grad_r_basis), region) in enumerate(
         zip(_element_geometry(mesh), mesh.regions)
     ):
@@ -580,11 +575,7 @@ def solve_frequency_domain(
                 element_conductivity = sigma_by_conductor[name]
                 b = area * rb * element_conductivity / (2.0 * np.pi)
                 areas[ci] += area
-                inverse_radius = 0.0
-                for weight, barycentric in _TRIANGLE_QUADRATURE:
-                    radius_q = max(float(np.dot(barycentric, xy[:, 0])), 1e-12)
-                    inverse_radius += weight / radius_q
-                inv_r_integrals[ci] += area * inverse_radius
+                inv_r_integrals[ci] += area * inverse_radii[ei]
                 for i, ni in enumerate(nodes):
                     b_rows.append(int(ni))
                     b_cols.append(ci)
@@ -679,21 +670,15 @@ def solve_frequency_domain(
         raise RuntimeError("frequency-domain FEM solve produced non-finite A_phi")
     voltages = solution[free.sum():] if constrained_names else np.zeros(0, dtype=complex)
     reconstruction_start = time.perf_counter()
-    # Reconstruct the element-centre current density from the solved A_phi
-    # and ring voltage.  This is the same constitutive law used in assembly.
-    for ei in np.flatnonzero(element_constrained >= 0):
+    # Use the same area average of 1/r as the current constraint.
+    for ei in constrained_elements:
         nodes = mesh.triangles[ei]
         av = np.mean(values[nodes])
-        xy = mesh.points[nodes]
-        inverse_radius = 0.0
-        for weight, barycentric in _TRIANGLE_QUADRATURE:
-            radius_q = max(float(np.dot(barycentric, xy[:, 0])), 1e-12)
-            inverse_radius += weight / radius_q
         ci = element_constrained[ei]
         name = constrained_names[ci]
         element_conductivity = sigma_by_conductor[name]
         elem_j[ei, name_indices[name]] = (
-            element_conductivity * voltages[ci] * inverse_radius / (2.0 * np.pi)
+            element_conductivity * voltages[ci] * inverse_radii[ei] / (2.0 * np.pi)
             - sign * omega * element_conductivity * av
         )
     densities = {name: elem_j[:, i] for i, name in enumerate(names)}
@@ -726,7 +711,7 @@ def _element_area_over_radius(mesh: AxisymmetricMesh, element: int) -> float:
 
 
 def integrated_current(mesh: AxisymmetricMesh, density: np.ndarray, conductor: str) -> complex:
-    """Integrate an element-centre current density over a conductor cross-section."""
+    """Integrate element-mean current density over a conductor cross-section."""
     total = 0j
     for ei in mesh.conductor_regions.get(conductor, []):
         nodes = mesh.triangles[ei]; xy = mesh.points[nodes]
@@ -750,7 +735,10 @@ def average_abs_current_density(mesh: AxisymmetricMesh, density: np.ndarray, con
 
 
 def copper_loss(mesh: AxisymmetricMesh, densities: Mapping[str, np.ndarray], conductivity: float = 58e6) -> float:
-    """Return solid-only peak-phasor Joule loss; use litz_loss for homogenized bundles."""
+    """Estimate solid Joule loss from element-mean J; use litz_loss for bundles.
+
+    Use the simulation result's winding_losses() for resolved solid AC losses.
+    """
     from .losses import element_volumes, loss_densities
 
     components = loss_densities(

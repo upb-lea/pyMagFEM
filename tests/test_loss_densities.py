@@ -12,6 +12,7 @@ from fem import (
     LitzProperties,
     NonlinearCoreMaterial,
     PhysicalField,
+    integrated_current,
     loss_densities,
     magnetic_flux_density,
     meeker_litz_properties,
@@ -63,6 +64,97 @@ def mixed_case():
     component.excitation.frequency = 50e3
     component.excitation.circuits = {"primary": 2., "secondary": 3.}
     return component, mesh
+
+
+@pytest.mark.parametrize("convention", ["cosine", "sine"])
+def test_mixed_ac_losses_balance_terminal_power(mixed_case, convention):
+    component, mesh = mixed_case
+    mesh.points *= 1e-3
+    core = component.materials[0]
+    core.permeability_loss_angle_deg = 0.
+    core.relative_permittivity = 0.
+    core.conductivity = 1e4
+    component.excitation.phasor_convention = convention
+    component.excitation.circuits = {"primary": 2.+1.j, "secondary": -3.}
+    mesh.geometry["conductor_signs"] = [1., -1.]
+    component.windings[1].turns[0].current_sign = -1.
+    result = FrequencyDomainSimulation(component, mesh).solve()
+
+    solid = "conductor_1"
+    assert integrated_current(mesh, result.current_densities[solid], solid) == pytest.approx(3.)
+    assert result.winding_voltages()[solid] == pytest.approx(-result.turn_voltages[solid])
+    power = sum(s.real for s in result.winding_complex_powers().values())
+    densities = result.loss_densities()
+    assert np.all(densities.electrical >= 0.)
+    assert np.dot(element_volumes(mesh), densities.total) == pytest.approx(power, rel=1e-9)
+    assert result.loss_summary()["total"] == pytest.approx(power, rel=1e-9)
+    ax = Figure().subplots()
+    result.plot_physical_field(PhysicalField.ELECTRIC_LOSS_DENSITY, ax=ax)
+    np.testing.assert_allclose(ax.collections[0].get_array(), densities.electrical)
+
+
+def test_solid_ring_losses_balance_with_complex_conductivities(mixed_case):
+    _, mesh = mixed_case
+    mesh.points *= 1e-3
+    mesh.materials = None
+    currents = {"conductor_0": 2.-1.j, "conductor_1": 3.j}
+    sigmas = {"conductor_0": 4e7+1e7j, "conductor_1": 2e7-1e6j}
+    solved = solve_frequency_domain(
+        mesh, 100e3, currents, conductor_conductivities=sigmas, return_voltages=True,
+    )
+    assert len(solved) == 3
+    a_phi, densities, voltages = solved
+    losses = loss_densities(
+        mesh, 100e3, a_phi=a_phi, turn_voltages=voltages, conductor_conductivities=sigmas,
+    )
+    for name, current in currents.items():
+        assert integrated_current(mesh, densities[name], name) == pytest.approx(current)
+    power = .5 * sum((voltages[k] * i.conjugate()).real for k, i in currents.items())
+    assert np.dot(element_volumes(mesh), losses.electrical) == pytest.approx(power, rel=1e-9)
+
+
+def test_core_electrical_heat_with_zero_centroid_field():
+    mesh = AxisymmetricMesh(
+        np.array([[1., 0.], [2., 0.], [1., 1.]]), np.array([[0, 1, 2]]),
+        np.array(["core"]), {}, {},
+    )
+    densities = loss_densities(
+        mesh, 1/(2*np.pi), a_phi=np.array([1., -1., 0.]), magnetic_field=np.zeros((1, 2)),
+        core_conductivity=2.+3.j,
+    )
+    # Integral of 2*pi*(1+x)*(1-2*x-y)^2 over the unit reference triangle.
+    assert np.dot(element_volumes(mesh), densities.electrical) == pytest.approx(7*np.pi/30)
+
+
+def test_solid_ac_heat_stays_positive_when_source_and_induced_fields_nearly_cancel(mixed_case):
+    _, mesh = mixed_case
+    # On triangle 5, E = 1/r - (15/16 - 25*(r-1)/48). The old signed
+    # rule samples three zeros and assigns a negative weight to the remainder.
+    a_phi = -1j * (15/16 - 25*(mesh.points[:, 0]-1)/48)
+    densities = loss_densities(
+        mesh, 1/(2*np.pi), a_phi=a_phi,
+        turn_voltages={"conductor_1": 2*np.pi}, conductor_names=["conductor_1"],
+        conductivity=2., include_core=False,
+    )
+    assert densities.electrical[5] > 0.
+
+
+def test_zero_ring_voltage_still_requires_induced_field_at_ac_but_not_dc(mixed_case):
+    _, mesh = mixed_case
+
+    def evaluate(frequency, a_phi=None):
+        return loss_densities(
+            mesh, frequency, a_phi=a_phi, conductivity=2., include_core=False,
+            turn_voltages={"conductor_1": 0.j}, conductor_names=["conductor_1"],
+            current_densities={"conductor_1": np.full(8, 3.)},
+        )
+
+    with pytest.raises(ValueError, match="a_phi"):
+        evaluate(50e3)
+    ac = evaluate(1/(2*np.pi), a_phi=np.ones(9))
+    dc = evaluate(0.)
+    np.testing.assert_allclose(ac.electrical[4:6], 1.)
+    np.testing.assert_allclose(dc.electrical[4:6], 2.25)
 
 
 @pytest.mark.parametrize("nonlinear", [False, True])

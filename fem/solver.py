@@ -65,14 +65,6 @@ def current_density_for_conductors(mesh: AxisymmetricMesh, circuit_currents: Map
 MU0 = 4e-7 * np.pi
 
 
-_TRIANGLE_QUADRATURE = (
-    (-27.0 / 48.0, (1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0)),
-    (25.0 / 48.0, (0.6, 0.2, 0.2)),
-    (25.0 / 48.0, (0.2, 0.6, 0.2)),
-    (25.0 / 48.0, (0.2, 0.2, 0.6)),
-)
-
-
 def solve_axisymmetric(mesh: AxisymmetricMesh, relative_permeability: Mapping[str, float] | None = None,
                        current_density: float | Mapping[str, object] = 0.0,
                        dirichlet: np.ndarray | None = None) -> np.ndarray:

@@ -80,6 +80,13 @@ in the [project README](../../README.md).
   conductor-specific and Litz effective properties in solve results and
   post-processing. Domain selection for core losses changes integration,
   not the field solution.
+- Solid AC and conductive-core heat are volume averages of local squared
+  electric fields, not squares of element means. Use the positive triangle
+  rule in [`fem/quadrature.py`](../../fem/quadrature.py) consistently for
+  ring `1/r` terms, current and voltage reconstruction, and heating. Solved
+  solid rings require raw local voltages and the excitation phasor convention;
+  core elements have no voltage source. Preserve the element-mean J path for
+  DC, impressed sources and external data without solved ring voltages.
 - Thermal meshes preserve the electromagnetic element sequence as a prefix,
   so densities from that mesh can be reused directly. Every material
   conductivity and exposed non-axis boundary condition is explicit. Thermal

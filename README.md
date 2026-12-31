@@ -388,6 +388,16 @@ excludes shunts, while `domain="shunt:shunt_1"` selects a named shunt; the
 default `"all"` includes all ferrite. These options change integration, not
 the field solution.
 
+For AC solid conductors and conductive cores, the simulation integrates local
+Joule heating within each triangle. Loss plots and thermal sources use the
+same volume-averaged densities in W/m³. The returned current densities are
+cross-section averages for current accounting; squaring them can miss AC loss.
+When wrapping an external solution with `FrequencyDomainResult.from_solution()`,
+pass the solver's raw `turn_voltages` in volts, before winding polarity
+adjustment. Without a ring voltage, solid losses assume constant current
+density per triangle, as do the mesh-only `fem.copper_loss()` and
+`fem.winding_copper_losses()` helpers.
+
 `winding_voltages()` returns per-conductor source voltages including resistive
 and induced contributions; `winding_terminal_voltages()` combines them by
 winding using the ideal current fractions. It does not solve per-branch

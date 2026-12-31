@@ -154,9 +154,10 @@ class FrequencyDomainResult:
         and ``conductor_conductivities`` override matching derived entries.
         Pass the effective properties used by the external solve if they differ
         from the model. Effective Litz conductivity takes precedence over a
-        matching conductivity-map entry during post-processing. Include solved
-        ring voltages in ``turn_voltages`` for total-current Litz conductors;
-        other Litz bundles are treated as uniformly impressed sources.
+        matching conductivity-map entry during post-processing. Include raw
+        ring voltages in ``turn_voltages`` for total-current conductors, before
+        winding polarity adjustment. Without them, solid losses assume constant
+        J per element and Litz bundles are treated as uniformly impressed sources.
         """
         return cls(
             model=model,
@@ -208,25 +209,27 @@ class FrequencyDomainResult:
         Uses the retained conductor properties and local nonlinear core
         permeability when present. Arrays follow mesh triangle order and are
         identical to those used by loss plots and axisymmetric loss integration.
-        Lossless air and solid-conductor magnetic components are zero.
+        Electrical AC losses in the core and solved solid rings are volume
+        averages of local Joule heat. Lossless air and solid-conductor
+        magnetic components are zero.
         """
+        return self._loss_densities(include_core=True)
+
+    def _loss_densities(self, *, include_core: bool) -> LossDensities:
         return loss_densities(
             self.mesh, self.frequency_hz, a_phi=self.a_phi,
-            current_densities=self.current_densities, magnetic_field=self.magnetic_field_intensity(),
+            current_densities=self.current_densities, turn_voltages=self.turn_voltages,
+            phasor_convention=self.model.excitation.phasor_convention,
+            magnetic_field=self.magnetic_field_intensity(),
             conductivity=self.conductivity, conductor_conductivities=self.conductor_conductivities,
             litz_properties=self.litz_properties, nonlinear_material=self._core_nonlinear_material(),
-            core_permeability=MU0 * self.relative_permeability["core"],
-            core_conductivity=self.core_conductivity,
+            core_permeability=MU0 * self.relative_permeability["core"] if include_core else None,
+            core_conductivity=self.core_conductivity, include_core=include_core,
         )
 
     def _conductor_losses(self) -> dict[str, LitzLoss]:
         """Integrate transport and proximity watts for each physical conductor."""
-        densities = loss_densities(
-            self.mesh, self.frequency_hz, current_densities=self.current_densities,
-            magnetic_field=self.magnetic_field_intensity(), conductivity=self.conductivity,
-            conductor_conductivities=self.conductor_conductivities,
-            litz_properties=self.litz_properties, include_core=False,
-        )
+        densities = self._loss_densities(include_core=False)
         volumes = element_volumes(self.mesh)
         return {
             name: LitzLoss(
@@ -360,6 +363,8 @@ class FrequencyDomainResult:
 
         kwargs.setdefault("a_phi", self.a_phi)
         kwargs.setdefault("current_densities", self.current_densities)
+        kwargs.setdefault("turn_voltages", self.turn_voltages)
+        kwargs.setdefault("phasor_convention", self.model.excitation.phasor_convention)
         kwargs.setdefault("magnetic_field", self.magnetic_field_intensity())
         kwargs.setdefault("litz_properties", self.litz_properties)
         kwargs.setdefault("nonlinear_material", self._core_nonlinear_material())

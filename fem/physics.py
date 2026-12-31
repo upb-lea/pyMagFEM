@@ -33,6 +33,15 @@ def complex_conductivity(
     return complex(conductivity + 1j * 2.0 * np.pi * frequency * epsilon)
 
 
+def phasor_sign(phasor_convention: str) -> complex:
+    """Return the factor multiplying angular frequency in a time derivative."""
+    if phasor_convention == "cosine":
+        return 1j
+    if phasor_convention == "sine":
+        return -1j
+    raise ValueError("phasor_convention must be 'cosine' or 'sine'")
+
+
 def electric_field_from_a_phi(a_phi: np.ndarray, frequency: float) -> np.ndarray:
     """Return the induced azimuthal electric-field phasor from A_phi."""
     if frequency < 0.0:
@@ -72,7 +81,7 @@ def core_electric_loss_density(
     electric_field: np.ndarray,
     conductivity: complex,
 ) -> np.ndarray:
-    """Return core electrical loss density from the complex conductivity."""
+    """Return local Joule heat in W/m^3 for a core or solid with complex conductivity."""
     if np.real(conductivity) < 0.0:
         raise ValueError("conductivity must have a non-negative real part")
     return 0.5 * np.real(conductivity) * np.abs(electric_field) ** 2

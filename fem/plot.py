@@ -473,6 +473,8 @@ def plot_physical_field(
     *,
     a_phi: np.ndarray | None = None,
     current_densities: Mapping[str, np.ndarray] | None = None,
+    turn_voltages: Mapping[str, complex] | None = None,
+    phasor_convention: str = "cosine",
     magnetic_field: np.ndarray | None = None,
     relative_permeability_model=None,
     nonlinear_material=None,
@@ -513,6 +515,9 @@ def plot_physical_field(
     ``core_permeability`` is absolute complex H/m; ``core_conductivity`` and
     ``conductor_conductivities`` are complex S/m overrides. Nonlinear core and
     effective Litz properties take precedence over their linear/bulk overrides.
+    For resolved solid AC heat, supply nodal ``a_phi``, raw ``turn_voltages``
+    in V and the solve's ``phasor_convention``. Without a ring voltage the
+    loss selectors treat solid current density as constant per element.
     """
     try:
         import matplotlib.pyplot as plt
@@ -622,6 +627,7 @@ def plot_physical_field(
         }
         densities = loss_densities(
             mesh, frequency, a_phi=a_phi, current_densities=current_densities,
+            turn_voltages=turn_voltages, phasor_convention=phasor_convention,
             magnetic_field=magnetic_field, conductivity=conductivity,
             conductor_conductivities=conductor_conductivities, litz_properties=properties,
             nonlinear_material=nonlinear_material, core_permeability=core_permeability,

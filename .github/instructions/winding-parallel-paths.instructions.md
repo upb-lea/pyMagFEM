@@ -14,6 +14,7 @@ description: "Use when extending WindingSection, physical conductor counts, para
 - Every physical conductor location affects the electromagnetic solution. This applies to solid conductors and Litz bundles; Litz strands are homogenized rather than individually positioned.
 - `TurnPlacement` stores `parallel_path` and `current_fraction`. The high-level compiler assigns equal fractions of `1 / parallel_paths`; current distribution and post-processing consume the placement fractions. Model-to-mesh conversion falls back to `1 / parallel_paths` when a placement fraction is absent. Path IDs are not yet used to solve an electrical network.
 - `winding_voltages()` calculates polarity-aligned per-conductor voltages. Pass uniformly impressed bundle names via `impressed_conductors` so voltage and current use the same radial weighting. `winding_terminal_voltages()` combines voltages using current fractions and does not report per-path voltage sums or solve branch-voltage mismatch.
+- Use the solver's raw `turn_voltages` for solid AC heating, not polarity-aligned or terminal voltages. Each physical conductor's local field already includes its current sign and sharing fraction.
 
 ## Imbalanced-Sharing Work
 

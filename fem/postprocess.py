@@ -17,7 +17,8 @@ if TYPE_CHECKING:
 from .litz import LitzLoss, litz_loss
 from .losses import element_volumes, loss_densities
 from .nonlinear import NonlinearCoreMaterial
-from .physics import complex_conductivity
+from .physics import complex_conductivity, phasor_sign
+from .quadrature import mean_inverse_radius
 
 MU0 = 4e-7 * np.pi
 from .preprocess import AxisymmetricMesh
@@ -118,8 +119,8 @@ def winding_copper_losses(
 
     ``conductivity`` is bulk S/m. Density arrays follow full mesh element order;
     ``conductor_names`` selects physical turns in the requested output order.
-    This mesh-only helper cannot infer Litz construction. Use the model-aware
-    result's ``winding_losses()`` for effective bundle transport/proximity loss.
+    This mesh-only helper treats J as constant per element. Use the model-aware
+    result's ``winding_losses()`` for resolved solid AC or Litz losses.
     """
     names = list(mesh.conductor_regions or {}) if conductor_names is None else conductor_names
     densities = loss_densities(
@@ -684,14 +685,10 @@ def winding_voltages(
         raise ValueError("current must be non-zero")
     if frequency < 0 or conductivity <= 0:
         raise ValueError("frequency must be non-negative and conductivity must be positive")
-    if phasor_convention not in {"cosine", "sine"}:
-        raise ValueError("phasor_convention must be 'cosine' or 'sine'")
+    omega_sign = phasor_sign(phasor_convention)
     signs = mesh.geometry.get("conductor_signs", [1.0] * len(mesh.conductor_regions or {}))
     result: dict[str, complex] = {}
-    omega_sign = 1j if phasor_convention == "cosine" else -1j
-    from .frequency_solver import _TRIANGLE_QUADRATURE
-
-    for index, center in enumerate(mesh.geometry["p_cond_center_1"]):
+    for index in range(len(mesh.geometry["p_cond_center_1"])):
         name = f"conductor_{index}"
         conductor_conductivity = complex(
             (conductor_conductivities or {}).get(name, conductivity)
@@ -704,8 +701,12 @@ def winding_voltages(
             raise ValueError(f"missing current density for {name}")
         area_total = 0.0
         voltage = 0.0j
-        center = np.asarray(center, dtype=float)
-        for element in elements:
+        radii = mesh.points[mesh.triangles[elements], 0]
+        source_radii = (
+            radii.mean(axis=1) if name in impressed_conductors
+            else 1.0 / mean_inverse_radius(radii)
+        )
+        for element, radius in zip(elements, source_radii):
             nodes = mesh.triangles[element]
             xy = mesh.points[nodes]
             area = (
@@ -721,13 +722,6 @@ def winding_voltages(
                 )
                 / 2.0
             )
-            if name in impressed_conductors:
-                radius = xy[:, 0].mean()
-            else:
-                radius = 1.0 / sum(
-                    weight / max(float(np.dot(barycentric, xy[:, 0])), 1e-12)
-                    for weight, barycentric in _TRIANGLE_QUADRATURE
-                )
             voltage += area * 2.0 * np.pi * radius * (
                 density[element] / conductor_conductivity
                 + omega_sign * 2.0 * np.pi * float(frequency) * np.mean(a_phi[nodes])
