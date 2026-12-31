@@ -243,6 +243,24 @@ def test_conductor_properties_are_resolved_once_and_preserved(mixed_case):
     np.testing.assert_allclose(result.loss_densities().electrical[2:4], 5.)
 
 
+def test_external_solution_uses_supplied_solve_permeability(mixed_case):
+    component, mesh = mixed_case
+    a_phi = np.arange(len(mesh.points), dtype=complex) * .01
+    core_mu_r = 1500. - 100.j
+    result = FrequencyDomainResult.from_solution(
+        component, mesh, a_phi,
+        {"conductor_0": np.full(8, 1000.), "conductor_1": np.full(8, 2000.)},
+        relative_permeability={"core": core_mu_r},
+    )
+    h = result.magnetic_field_intensity()
+    np.testing.assert_allclose(h[:2], magnetic_flux_density(mesh, a_phi)[:2] / (MU0 * core_mu_r))
+    np.testing.assert_allclose(
+        result.loss_densities().magnetic[:2],
+        -.5 * 2*np.pi*result.frequency_hz * np.imag(MU0 * core_mu_r)
+        * np.linalg.norm(h[:2], axis=1)**2,
+    )
+
+
 @pytest.mark.parametrize("nonlinear", [False, True])
 def test_core_loss_domains_partition_main_core_and_named_shunts(mixed_case, nonlinear):
     component, mesh = mixed_case

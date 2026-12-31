@@ -396,7 +396,10 @@ When wrapping an external solution with `FrequencyDomainResult.from_solution()`,
 pass the solver's raw `turn_voltages` in volts, before winding polarity
 adjustment. Without a ring voltage, solid losses assume constant current
 density per triangle, as do the mesh-only `fem.copper_loss()` and
-`fem.winding_copper_losses()` helpers.
+`fem.winding_copper_losses()` helpers. Also pass any `relative_permeability`
+and per-conductor `litz_properties` that differ from the model, so H, plots
+and losses use the solve's material values. `fem.winding_conductor_domains()`
+maps winding names to conductor names.
 
 `winding_voltages()` returns per-conductor source voltages including resistive
 and induced contributions; `winding_terminal_voltages()` combines them by

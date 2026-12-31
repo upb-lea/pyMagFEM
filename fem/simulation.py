@@ -146,12 +146,17 @@ class FrequencyDomainResult:
         nonlinear_materials: Mapping[str, NonlinearCoreMaterial] | None = None,
         litz_properties: Mapping[str, LitzProperties] | None = None,
         conductor_conductivities: Mapping[str, complex] | None = None,
+        relative_permeability: Mapping[str, complex] | None = None,
     ) -> FrequencyDomainResult:
         """Wrap an externally solved field without solving or changing its arrays.
 
         ``frequency_hz`` defaults to the model excitation. Missing conductor
         properties are derived at that frequency; supplied ``litz_properties``
         and ``conductor_conductivities`` override matching derived entries.
+        Both are keyed by physical conductor name (``conductor_0``, ...).
+        ``relative_permeability`` maps mesh regions such as ``"core"`` to the
+        solve's complex relative permeability and overrides the model-derived
+        values used for H and core losses.
         Pass the effective properties used by the external solve if they differ
         from the model. Effective Litz conductivity takes precedence over a
         matching conductivity-map entry during post-processing. Include raw
@@ -169,7 +174,13 @@ class FrequencyDomainResult:
                 model.excitation.frequency if frequency_hz is None else frequency_hz
             ),
             conductivity=_conductivity(model),
-            relative_permeability=_permeability_map(model),
+            relative_permeability={
+                **_permeability_map(model),
+                **{
+                    region: complex(value)
+                    for region, value in (relative_permeability or {}).items()
+                },
+            },
             nonlinear_material=nonlinear_material,
             nonlinear_materials=dict(nonlinear_materials or {}),
             litz_properties=dict(litz_properties or {}),
